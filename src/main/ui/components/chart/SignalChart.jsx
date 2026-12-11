@@ -1120,6 +1120,52 @@ export default function SignalChart({
         }
     }, [contextMenu.visible, contextMenu.isNewlyCreated]);
 
+    const stopPlayback = useCallback(() => {
+        if (playRafRef.current != null) cancelAnimationFrame(playRafRef.current);
+        playRafRef.current = null;
+        stopSound();
+        setPlayheadMs(null);
+    }, []);
+
+    useEffect(() => stopPlayback, [stopPlayback, samples]);
+
+    // Continuous playback from the left edge of the view; the view flips page by page with the sound.
+    const startPlayback = useCallback(() => {
+        if (!samples || samples.length === 0) return;
+        stopPlayback();
+        const fromMs = renderViewport.startMs;
+        const chunk = samples.filter(s => s.time >= fromMs);
+        const played = makeSound(chunk, samplingRateHz);
+        if (!played) return;
+        const { ctx, source } = played;
+        const t0 = ctx.currentTime;
+        const lastMs = chunk[chunk.length - 1].time;
+        const tick = () => {
+            const t = fromMs + (ctx.currentTime - t0) * 1000;
+            if (t >= lastMs || !source.isPlaying) { stopPlayback(); return; }
+            setPlayheadMs(t);
+            const vp = latestViewportRef.current;
+            const span = vp.endMs - vp.startMs;
+            if (t < vp.startMs || t > vp.endMs) {
+                const start = Math.max(0, Math.min(t, effectiveDurationMs - span));
+                onViewportChange({ startMs: start, endMs: start + span });
+            }
+            playRafRef.current = requestAnimationFrame(tick);
+        };
+        playRafRef.current = requestAnimationFrame(tick);
+    }, [samples, samplingRateHz, renderViewport.startMs, effectiveDurationMs, onViewportChange, stopPlayback]);
+
+    const handlePlayLabelAudio = useCallback((label) => {
+        if (!label || !samples || samples.length === 0) return;
+        stopPlayback();
+        const chunk = samples.filter(s => s.time >= label.startTimeMs && s.time <= label.endTimeMs);
+        if (chunk.length > 0) {
+            makeSound(chunk, samplingRateHz);
+        } else {
+            console.warn("No signal data found for this label.");
+        }
+    }, [samples, samplingRateHz, stopPlayback]);
+
     return (
         <div
             ref={containerRef}

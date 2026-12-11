@@ -1,13 +1,24 @@
+let audioCtx = null
 let currentAudioSource = null
 
+export function stopSound() {
+    if (!currentAudioSource) return
+    currentAudioSource.stop()
+    currentAudioSource.disconnect()
+    currentAudioSource = null
+}
+
+/**
+ * Plays the chunk once
+ * @returns { ctx, source } so callers can follow playback time, or undefined.
+ */
 export function makeSound(samplesChunk, samplingRateHz) {
     const AudioContext = window.AudioContext
     if (!AudioContext) return
-    const audioCtx = new AudioContext()
-    if (currentAudioSource) {
-        currentAudioSource.stop()
-        currentAudioSource.disconnect()
-    }
+    // One shared context: browsers cap how many can be open at once.
+    if (!audioCtx) audioCtx = new AudioContext()
+    if (audioCtx.state === 'suspended') audioCtx.resume()
+    stopSound()
     const chunkLen = samplesChunk.length
     if (chunkLen < 2) return
     const startTimeMs = samplesChunk[0].time
@@ -41,8 +52,11 @@ export function makeSound(samplesChunk, samplingRateHz) {
     source.buffer = audioBuffer
     source.connect(audioCtx.destination)
     source.start()
+    source.isPlaying = true
     currentAudioSource = source
     source.onended = () => {
+        source.isPlaying = false
         if (currentAudioSource === source) currentAudioSource = null
     }
+    return { ctx: audioCtx, source }
 }
