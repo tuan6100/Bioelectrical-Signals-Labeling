@@ -3,19 +3,20 @@ import {fetchCreateAnnotation, fetchDeleteAnnotation, fetchGetAllLabels, fetchUp
 import './SignalChart.css';
 import LabelContextMenu from './LabelContextMenu.jsx';
 import {NavControl} from "../control/NavControl.jsx";
-import {makeSound} from "../../hooks/useSound.js";
+import {makeSound, stopSound} from "../../hooks/useSound.js";
 import {getBaseColor} from "../../hooks/useLabelColor.js";
+import {DIVS, TIME_PER_DIV_MS, UV_PER_DIV, stepLevel} from "../../hooks/signalScale.js";
 
 export default function SignalChart({
-    samples,
-    samplingRateHz,
-    durationMs,
-    viewport,
-    onViewportChange,
-    channelId,
-    existingLabels,
-    minLabelDurationMs
-}) {
+                                        samples,
+                                        samplingRateHz,
+                                        durationMs,
+                                        viewport,
+                                        onViewportChange,
+                                        channelId,
+                                        existingLabels,
+                                        minLabelDurationMs
+                                    }) {
     const canvasRef = useRef(null);
     const containerRef = useRef(null);
     const [dimensions, setDimensions] = useState({ width: 800, height: 400 });
@@ -37,10 +38,10 @@ export default function SignalChart({
     const programmaticScrollRef = useRef(false);
     const scrollRafRef = useRef(null);
 
-    const [manualYMax, setManualYMax] = useState(null);
+    const [manualUvPerDiv, setManualUvPerDiv] = useState(null);
     const [verticalOffset, setVerticalOffset] = useState(0);
-
-    const VOLTAGE_LEVELS = useMemo(() => [10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000], []);
+    const [playheadMs, setPlayheadMs] = useState(null);
+    const playRafRef = useRef(null);
 
     const [contextMenu, setContextMenu] = useState({
         visible: false,
@@ -56,7 +57,6 @@ export default function SignalChart({
     const MARGIN = { top: 20, right: 20, bottom: 80, left: 60 };
 
     const msPerPixelRef = useRef(0);
-    const prevChartWidthRef = useRef(0);
 
     const chartWidth = dimensions.width - MARGIN.left - MARGIN.right;
     const chartHeight = dimensions.height - MARGIN.top - MARGIN.bottom;
@@ -141,26 +141,12 @@ export default function SignalChart({
     }, [chartWidth, onViewportChange, stopAutoPan]);
 
 
+    // ms/div stays fixed on resize (Natus behaviour), so only the ms-per-pixel cache follows the width.
     useEffect(() => {
         if (chartWidth <= 0) return;
-        if (Math.abs(chartWidth - prevChartWidthRef.current) < 2) {
-            const range = viewport.endMs - viewport.startMs;
-            if (range > 0) { msPerPixelRef.current = range / chartWidth; }
-        }
+        const range = viewport.endMs - viewport.startMs;
+        if (range > 0) { msPerPixelRef.current = range / chartWidth; }
     }, [viewport.startMs, viewport.endMs, chartWidth]);
-
-    useEffect(() => {
-        if (chartWidth <= 0) return;
-        if (Math.abs(chartWidth - prevChartWidthRef.current) >= 2) {
-            if (msPerPixelRef.current > 0) {
-                const newRange = msPerPixelRef.current * chartWidth;
-                if (onViewportChange) {
-                    onViewportChange({ startMs: viewport.startMs, endMs: viewport.startMs + newRange });
-                }
-            }
-        }
-        prevChartWidthRef.current = chartWidth;
-    }, [chartWidth, viewport.startMs, onViewportChange]);
 
     const dispatchAnnotationsUpdated = useCallback((next) => {
         setTimeout(() => {
@@ -211,68 +197,49 @@ export default function SignalChart({
                 if (v > maxAbsValue) maxAbsValue = v;
             }
         }
-        if (maxAbsValue > 10000) maxAbsValue = 10000;
         if (maxAbsValue === 0) maxAbsValue = 100;
-        let displayMax;
-        if (manualYMax !== null) {
-            displayMax = manualYMax;
-        } else {
-            displayMax = VOLTAGE_LEVELS.find(v => v >= maxAbsValue) || 10000;
-        }
+        const halfDivs = DIVS / 2;
+        const perDiv = manualUvPerDiv ?? (UV_PER_DIV.find(v => v * halfDivs >= maxAbsValue) || UV_PER_DIV[UV_PER_DIV.length - 1]);
         return {
-            min: -displayMax,
-            max: displayMax,
-            step: displayMax
+            min: -perDiv * halfDivs,
+            max: perDiv * halfDivs,
+            perDiv
         };
-    }, [samples, manualYMax, VOLTAGE_LEVELS]);
+    }, [samples, manualUvPerDiv]);
 
     const handleZoomYIn = useCallback(() => {
-        const currentMax = dataRange.max;
-        const currentIndex = VOLTAGE_LEVELS.indexOf(currentMax);
-        if (currentIndex > 0) {
-            setManualYMax(VOLTAGE_LEVELS[currentIndex - 1]);
-        } else if (currentIndex === -1) {
-            const lower = [...VOLTAGE_LEVELS].reverse().find(v => v < currentMax);
-            if (lower) setManualYMax(lower);
-        }
-    }, [dataRange.max, VOLTAGE_LEVELS]);
+        const next = stepLevel(UV_PER_DIV, dataRange.perDiv, -1);
+        if (next) setManualUvPerDiv(next);
+    }, [dataRange.perDiv]);
 
     const handleZoomYOut = useCallback(() => {
-        const currentMax = dataRange.max;
-        const currentIndex = VOLTAGE_LEVELS.indexOf(currentMax);
-        if (currentIndex !== -1 && currentIndex < VOLTAGE_LEVELS.length - 1) {
-            setManualYMax(VOLTAGE_LEVELS[currentIndex + 1]);
-        } else if (currentIndex === -1) {
-            const higher = VOLTAGE_LEVELS.find(v => v > currentMax);
-            if (higher) setManualYMax(higher);
-        }
-    }, [dataRange.max, VOLTAGE_LEVELS]);
+        const next = stepLevel(UV_PER_DIV, dataRange.perDiv, 1);
+        if (next) setManualUvPerDiv(next);
+    }, [dataRange.perDiv]);
 
-    const handleZoomXIn = useCallback(() => {
-
-        const currentRange = renderViewport.endMs - renderViewport.startMs;
-        const newRange = currentRange * 0.8;
-        const center = (renderViewport.startMs + renderViewport.endMs) / 2;
-        let newStart = center - newRange / 2;
-        let newEnd = center + newRange / 2;
-        if (newStart < 0) { newEnd -= newStart; newStart = 0; }
-        if (newEnd > effectiveDurationMs) {
-            newStart -= (newEnd - effectiveDurationMs);
-            newEnd = effectiveDurationMs;
-        }
-        onViewportChange({ startMs: newStart, endMs: newEnd });
+    // Step ms/div to the next level, keeping `anchorTime` at `anchorRatio` of the screen width.
+    const zoomXStep = useCallback((dir, anchorTime, anchorRatio) => {
+        const level = stepLevel(TIME_PER_DIV_MS, (renderViewport.endMs - renderViewport.startMs) / DIVS, dir);
+        if (!level) return;
+        const newRange = Math.min(level * DIVS, effectiveDurationMs);
+        const newStart = Math.max(0, Math.min(anchorTime - newRange * anchorRatio, effectiveDurationMs - newRange));
+        onViewportChange({ startMs: newStart, endMs: newStart + newRange });
     }, [renderViewport, effectiveDurationMs, onViewportChange]);
 
+    const handleZoomXIn = useCallback(() => {
+        zoomXStep(-1, (renderViewport.startMs + renderViewport.endMs) / 2, 0.5);
+    }, [zoomXStep, renderViewport]);
+
     const handleZoomXOut = useCallback(() => {
-        const currentRange = renderViewport.endMs - renderViewport.startMs;
-        let newRange = currentRange * 1.25;
-        if (newRange > effectiveDurationMs) newRange = effectiveDurationMs;
-        const center = (renderViewport.startMs + renderViewport.endMs) / 2;
-        let newStart = center - newRange / 2;
-        let newEnd = center + newRange / 2;
-        if (newStart < 0) { newEnd -= newStart; newStart = 0; }
-        if (newEnd > effectiveDurationMs) { newStart -= (newEnd - effectiveDurationMs); newEnd = effectiveDurationMs; }
-        onViewportChange({ startMs: newStart, endMs: newEnd });
+        zoomXStep(1, (renderViewport.startMs + renderViewport.endMs) / 2, 0.5);
+    }, [zoomXStep, renderViewport]);
+
+    // Shift the view by `fraction` of its width (negative = left), clamped to the signal.
+    const panBy = useCallback((fraction) => {
+        const range = renderViewport.endMs - renderViewport.startMs;
+        if (range <= 0) return;
+        const newStart = Math.max(0, Math.min(renderViewport.startMs + range * fraction, effectiveDurationMs - range));
+        onViewportChange({ startMs: newStart, endMs: newStart + range });
     }, [renderViewport, effectiveDurationMs, onViewportChange]);
 
     useEffect(() => {
@@ -477,8 +444,9 @@ export default function SignalChart({
             }
         });
 
-        const GRID_SIZE_X = 80;
-        const GRID_SIZE_Y = 60;
+        const GRID_SIZE_X = chartWidth / DIVS;
+        const GRID_SIZE_Y = chartHeight / DIVS;
+        if (GRID_SIZE_X <= 0 || GRID_SIZE_Y <= 0) return;
 
         ctx.strokeStyle = '#e8e8e8';
         ctx.lineWidth = 1;
@@ -487,7 +455,7 @@ export default function SignalChart({
         ctx.rect(MARGIN.left, MARGIN.top, chartWidth, chartHeight);
         ctx.clip();
 
-        for (let x = MARGIN.left; x <= MARGIN.left + chartWidth; x += GRID_SIZE_X) {
+        for (let x = MARGIN.left; x <= MARGIN.left + chartWidth + 0.5; x += GRID_SIZE_X) {
             ctx.beginPath();
             const drawX = Math.floor(x) + 0.5;
             ctx.moveTo(drawX, MARGIN.top);
@@ -496,7 +464,7 @@ export default function SignalChart({
         }
 
         const centerY = MARGIN.top + chartHeight / 2;
-        for (let y = centerY; y >= MARGIN.top; y -= GRID_SIZE_Y) {
+        for (let y = centerY; y >= MARGIN.top - 0.5; y -= GRID_SIZE_Y) {
             ctx.beginPath();
             const drawY = Math.floor(y) + 0.5;
             ctx.moveTo(MARGIN.left, drawY);
@@ -504,7 +472,7 @@ export default function SignalChart({
             ctx.stroke();
         }
 
-        for (let y = centerY + GRID_SIZE_Y; y <= MARGIN.top + chartHeight; y += GRID_SIZE_Y) {
+        for (let y = centerY + GRID_SIZE_Y; y <= MARGIN.top + chartHeight + 0.5; y += GRID_SIZE_Y) {
             ctx.beginPath();
             const drawY = Math.floor(y) + 0.5;
             ctx.moveTo(MARGIN.left, drawY);
@@ -513,9 +481,17 @@ export default function SignalChart({
         }
 
         drawWaveform(ctx, samples);
+        if (playheadMs != null) {
+            const px = timeToX(playheadMs);
+            ctx.strokeStyle = '#d00';
+            ctx.lineWidth = 1.5;
+            ctx.beginPath();
+            ctx.moveTo(px, MARGIN.top);
+            ctx.lineTo(px, MARGIN.top + chartHeight);
+            ctx.stroke();
+        }
         ctx.restore();
 
-        // Vẽ các phần đánh dấu phụ (Drag & Hover)
         if (dragState.active) {
             const s = Math.min(dragState.startTime, dragState.endTime);
             const e = Math.max(dragState.startTime, dragState.endTime);
@@ -577,8 +553,6 @@ export default function SignalChart({
             ctx.fillText(labelText, x, MARGIN.top + chartHeight + 20);
         }
 
-        const currentDuration = Math.max(1, renderViewport.endMs - renderViewport.startMs);
-        const zoomLevel = effectiveDurationMs / currentDuration;
         ctx.font = '12px sans-serif';
         ctx.fillText(
             `Total ${durationMs} ms`,
@@ -586,11 +560,14 @@ export default function SignalChart({
             dimensions.height - 10
         );
 
-        // --- VẼ NHÃN TEXT TRỤC Y ---
+        // Scale readout per division, like the Natus screen (e.g. "200 µV/D   10 ms/D").
+        ctx.textAlign = 'left';
+        ctx.font = 'bold 12px sans-serif';
+        ctx.fillText(`${dataRange.perDiv} µV/D    ${Number(msPerDivX.toFixed(2))} ms/D`, MARGIN.left, MARGIN.top - 6);
+
         ctx.textAlign = 'right';
         ctx.font = '11px sans-serif';
 
-        // Cần quy ngược Pixel màn hình sang giá trị điện áp (Inverse của ValueToY)
         const yToValue = (y) => {
             const range = dataRange.max - dataRange.min;
             const currentMin = dataRange.min + verticalOffset;
@@ -622,7 +599,7 @@ export default function SignalChart({
         timeToX, valueToY, chartWidth, chartHeight, samplingRateHz,
         hoveredLabelId, findLabelAtTime, getColorScheme, hoverSample,
         MARGIN.left, MARGIN.top, durationMs, effectiveDurationMs,
-        verticalOffset
+        verticalOffset, playheadMs
     ]);
 
     const drawWaveform = (ctx, samples) => {
@@ -849,7 +826,7 @@ export default function SignalChart({
                     console.error('Failed to update annotation, rolling back UI.', e);
                     setLabels(prev => prev.map(l =>
                         l.annotationId === resizeState.label.annotationId ? {
-                        ...l, startTimeMs: resizeState.originalStart, endTimeMs: resizeState.originalEnd} : l
+                            ...l, startTimeMs: resizeState.originalStart, endTimeMs: resizeState.originalEnd} : l
                     ));
                 }
             }
@@ -908,41 +885,13 @@ export default function SignalChart({
         }
     };
 
-    const minViewportSpanMs = useMemo(() => {
-        const v = Number(minLabelDurationMs)
-        return (Number.isFinite(v) && v > 0) ? v : 5
-    }, [minLabelDurationMs])
-
     const handleWheel = (e) => {
         e.preventDefault();
         const rect = canvasRef.current.getBoundingClientRect();
         const x = e.clientX - rect.left;
         if (x < MARGIN.left || x > MARGIN.left + chartWidth) return;
-        const zoomFactor = e.deltaY > 0 ? 1.1 : 0.9;
-        const currentRange = renderViewport.endMs - renderViewport.startMs;
-        let newRange = currentRange * zoomFactor;
-        if (newRange < minViewportSpanMs) {
-            if (zoomFactor < 1) newRange = minViewportSpanMs;
-        }
-        const mouseTime = xToTime(x);
-        const mouseRatio = (mouseTime - renderViewport.startMs) / currentRange;
-        let newStart = mouseTime - newRange * mouseRatio;
-        let newEnd = mouseTime + newRange * (1 - mouseRatio);
-        if (newStart < 0) {
-            newEnd -= newStart;
-            newStart = 0;
-        }
-        if (newEnd > effectiveDurationMs) {
-            newStart -= (newEnd - effectiveDurationMs);
-            newEnd = effectiveDurationMs;
-        }
-        if (chartWidth > 0) {
-            msPerPixelRef.current = (newEnd - newStart) / chartWidth;
-        }
-        onViewportChange({
-            startMs: Math.max(0, newStart),
-            endMs: Math.min(effectiveDurationMs, newEnd)
-        });
+        if (e.deltaY === 0) return;
+        zoomXStep(e.deltaY > 0 ? 1 : -1, xToTime(x), (x - MARGIN.left) / chartWidth);
     };
 
     const handleContextMenu = async (e) => {
@@ -1138,36 +1087,17 @@ export default function SignalChart({
             if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)) {
                 return;
             }
+            if (e.ctrlKey) return; // Ctrl+arrows are the zoom shortcuts
             e.preventDefault();
             e.stopPropagation();
-            const range = renderViewport.endMs - renderViewport.startMs;
-            if (range <= 0) return;
-            const step = range * 0.1;
-            if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
-                let newStart = renderViewport.startMs;
-                let newEnd = renderViewport.endMs;
-                if (e.key === 'ArrowLeft') { newStart -= step; newEnd -= step; }
-                if (e.key === 'ArrowRight') { newStart += step; newEnd += step; }
-                if (newStart < 0) { newEnd -= newStart; newStart = 0; }
-                if (newEnd > effectiveDurationMs) {
-                    newStart -= (newEnd - effectiveDurationMs);
-                    newEnd = effectiveDurationMs;
-                }
-                onViewportChange({ startMs: newStart, endMs: newEnd });
-            }
-            else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
-                const voltageRange = dataRange.max - dataRange.min;
-                const voltageStep = voltageRange * 0.1;
-                if (e.key === 'ArrowUp') {
-                    setVerticalOffset(prev => prev + voltageStep);
-                } else {
-                    setVerticalOffset(prev => prev - voltageStep);
-                }
-            }
+            if (e.key === 'ArrowLeft') panBy(-1 / DIVS);
+            else if (e.key === 'ArrowRight') panBy(1 / DIVS);
+            else if (e.key === 'ArrowUp') setVerticalOffset(prev => prev + dataRange.perDiv);
+            else setVerticalOffset(prev => prev - dataRange.perDiv);
         };
         window.addEventListener('keydown', handleKeyDown);
         return () => window.removeEventListener('keydown', handleKeyDown);
-    }, [renderViewport, effectiveDurationMs, onViewportChange, dataRange]);
+    }, [panBy, dataRange.perDiv]);
 
     useEffect(() => {
         const canvas = canvasRef.current;
@@ -1189,16 +1119,6 @@ export default function SignalChart({
             return () => document.removeEventListener('keydown', handleKeyDown);
         }
     }, [contextMenu.visible, contextMenu.isNewlyCreated]);
-
-    const handlePlayLabelAudio = useCallback((label) => {
-        if (!label || !samples || samples.length === 0) return;
-        const chunk = samples.filter(s => s.time >= label.startTimeMs && s.time <= label.endTimeMs);
-        if (chunk.length > 0) {
-            makeSound(chunk, samplingRateHz);
-        } else {
-            console.warn("No signal data found for this label.");
-        }
-    }, [samples, samplingRateHz]);
 
     return (
         <div
@@ -1259,6 +1179,14 @@ export default function SignalChart({
                 onZoomYIn={handleZoomYIn}
                 onZoomYOut={handleZoomYOut}
             />
+
+            <div className="chart-transport">
+                <button onClick={() => panBy(-1)} title="Previous page" aria-label="Previous page">◀</button>
+                {playheadMs == null
+                    ? <button onClick={startPlayback} title="Play from this page" aria-label="Play">▶ Play</button>
+                    : <button onClick={stopPlayback} title="Stop" aria-label="Stop">■ Stop</button>}
+                <button onClick={() => panBy(1)} title="Next page" aria-label="Next page">▶</button>
+            </div>
         </div>
     );
 }
