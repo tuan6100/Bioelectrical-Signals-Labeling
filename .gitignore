@@ -96,6 +96,7 @@ dist/
 # Editor
 .idea/
 .vscode/
+.vs/
 
 # Sqlite
 biosignal*

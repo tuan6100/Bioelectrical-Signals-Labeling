@@ -117,9 +117,9 @@ ipcMain.handle("file:importRaw", async (event) => {
         properties: ['openFile', 'multiSelections'],
         filters: [{ name: 'Text Files', extensions: ['txt'] }],
     })
-    if (canceled || filePaths.length === 0) return;
+    if (canceled || filePaths.length === 0) return { canceled: true };
     store.set('userPreferences.lastRawDir', path.dirname(filePaths[0]));
-    await processTxtFiles(window, filePaths);
+    return await processTxtFiles(window, filePaths);
 });
 
 ipcMain.removeHandler('file:importReviewed')
@@ -163,7 +163,7 @@ ipcMain.handle("file:openFolder", async (event) => {
         properties: ['openDirectory'],
     })
     if (canceled || !filePaths || filePaths.length === 0) {
-        return
+        return { canceled: true }
     }
     const folderPath = filePaths[0]
     lastOpenedDir = folderPath
@@ -177,17 +177,26 @@ ipcMain.handle("file:openFolder", async (event) => {
                 title: 'No Supported Files Found',
                 message: 'The selected folder and its subdirectories contain no .txt or .xlsx files.',
             })
-            return
+            return { canceled: true }
         }
         store.set('userPreferences.lastOpenedDir', lastOpenedDir)
+        let txtResult = null
         if (txtFiles.length > 0) {
-            await processTxtFiles(window, txtFiles)
+            txtResult = await processTxtFiles(window, txtFiles)
         }
         if (xlsxFiles.length > 0) {
             await processExcelFiles(window, xlsxFiles)
         }
+        return txtResult
     } catch (err) {
         console.error('Error reading folder:', err)
         dialog.showErrorBox('Error Reading Folder', `An error occurred while reading the folder: ${err.message}`)
+        return {
+            total: 0,
+            imported: [],
+            alreadyImported: [],
+            errors: [{ file: 'Open Folder', reason: err?.message || String(err) }],
+            sessionIds: [],
+        }
     }
 });

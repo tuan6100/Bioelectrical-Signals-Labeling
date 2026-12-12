@@ -18,6 +18,7 @@ import {
     fetchUpdateAnnotation
 } from "../../api/index.js"
 import {getBaseColor} from "../../hooks/useLabelColor.js";
+import {peakToPeak} from "../../hooks/signalScale.js";
 
 const removeVietnameseTones = (str) => {
     if (!str) return '';
@@ -40,7 +41,7 @@ const removeVietnameseTones = (str) => {
     return str;
 }
 
-const LabelTable = ({ channelId, annotations, sessionStatus, loading = false }) => {
+const LabelTable = ({ channelId, annotations, samples, sessionStatus, loading = false }) => {
     const [selectedId, setSelectedId] = useState(null)
     const selectedIdRef = useRef(selectedId)
     const prevLengthRef = useRef(null)
@@ -525,226 +526,233 @@ const LabelTable = ({ channelId, annotations, sessionStatus, loading = false }) 
             ) : (
                 <div className={'table-viewport'}>
                     <table>
-                            <thead>
+                        <thead>
+                        <tr>
+                            <th onClick={() => handleHeaderSort('startTimeMs')} style={{cursor:'pointer', verticalAlign: 'top'}}>
+                                Start (ms) <FontAwesomeIcon icon={faSort} className="ms-1"/>
+                            </th>
+                            <th onClick={() => handleHeaderSort('endTimeMs')} style={{cursor:'pointer', verticalAlign: 'top'}}>
+                                End (ms) <FontAwesomeIcon icon={faSort} className="ms-1"/>
+                            </th>
+                            <th style={{verticalAlign: 'top'}} title="End − Start">Dur (ms)</th>
+                            <th style={{verticalAlign: 'top'}} title="Peak-to-peak amplitude inside the label">Amp p-p (µV)</th>
+
+                            <th style={{verticalAlign: 'top'}}>
+                                <div onClick={() => handleHeaderSort('labelName')} style={{cursor:'pointer'}}>
+                                    Label
+                                </div>
+                                <input
+                                    className="input-label-detail custom-select-input"
+                                    type="text"
+                                    placeholder="Type to search..."
+                                    value={labelFilterText}
+                                    onChange={(e) => setLabelFilterText(e.target.value)}
+                                    onClick={(e) => e.stopPropagation()}
+                                    style={{ width: '100%', marginTop: '6px' }}
+                                />
+                            </th>
+
+                            <th onClick={() => handleHeaderSort('note')} style={{cursor:'pointer', verticalAlign: 'top'}}>
+                                Note
+                            </th>
+                            <th style={{verticalAlign: 'top'}}>Action</th>
+                        </tr>
+                        </thead>
+                        <tbody>
+                        {!Array.isArray(annotations) || annotations.length === 0 ? (
                             <tr>
-                                <th onClick={() => handleHeaderSort('startTimeMs')} style={{cursor:'pointer', verticalAlign: 'top'}}>
-                                    Start (ms) <FontAwesomeIcon icon={faSort} className="ms-1"/>
-                                </th>
-                                <th onClick={() => handleHeaderSort('endTimeMs')} style={{cursor:'pointer', verticalAlign: 'top'}}>
-                                    End (ms) <FontAwesomeIcon icon={faSort} className="ms-1"/>
-                                </th>
-
-                                <th style={{verticalAlign: 'top'}}>
-                                    <div onClick={() => handleHeaderSort('labelName')} style={{cursor:'pointer'}}>
-                                        Label
-                                    </div>
-                                    <input
-                                        className="input-label-detail custom-select-input"
-                                        type="text"
-                                        placeholder="Type to search..."
-                                        value={labelFilterText}
-                                        onChange={(e) => setLabelFilterText(e.target.value)}
-                                        onClick={(e) => e.stopPropagation()}
-                                        style={{ width: '100%', marginTop: '6px' }}
-                                    />
-                                </th>
-
-                                <th onClick={() => handleHeaderSort('note')} style={{cursor:'pointer', verticalAlign: 'top'}}>
-                                    Note
-                                </th>
-                                <th style={{verticalAlign: 'top'}}>Action</th>
+                                <td colSpan={7}
+                                    style={{height: '15px', color: '#aaa'
+                                    }}>
+                                    (No annotations)
+                                </td>
                             </tr>
-                            </thead>
-                            <tbody>
-                            {!Array.isArray(annotations) || annotations.length === 0 ? (
-                                <tr>
-                                    <td colSpan={5}
-                                        style={{height: '15px', color: '#aaa'
-                                        }}>
-                                        (No annotations)
-                                    </td>
-                                </tr>
-                            ) : (
-                                filteredSortedData.map((row) => {
-                                    if (!row) return null
-                                    const id = row.annotationId ?? row.id
-                                    const labelName = row.labelName || row.label?.name || 'Unknown'
-                                    const note = row.note || ''
-                                    const needsRevision = row.needsRevision || false
-                                    const isEditing = id === editId
-                                    const groupId = overlapGroupMap.get(id)
-                                    const borderColor = groupId != null ? overlapGroupColors[groupId % overlapGroupColors.length] : undefined
-                                    const revisionStyle = needsRevision ? { backgroundColor: '#ffe6e6', borderLeft: '4px solid #ff4444' } : {}
+                        ) : (
+                            filteredSortedData.map((row) => {
+                                if (!row) return null
+                                const id = row.annotationId ?? row.id
+                                const labelName = row.labelName || row.label?.name || 'Unknown'
+                                const note = row.note || ''
+                                const needsRevision = row.needsRevision || false
+                                const isEditing = id === editId
+                                const groupId = overlapGroupMap.get(id)
+                                const borderColor = groupId != null ? overlapGroupColors[groupId % overlapGroupColors.length] : undefined
+                                const revisionStyle = needsRevision ? { backgroundColor: '#ffe6e6', borderLeft: '4px solid #ff4444' } : {}
+                                const ampUv = peakToPeak(samples, Number(row.startTimeMs), Number(row.endTimeMs))
 
-                                    return (
-                                        <tr key={id}
-                                            data-annotation-id={id}
-                                            className={id === selectedId ? 'highlight' : ''}
-                                            style={{
-                                                ...(id === selectedId ? { backgroundColor: getBaseColor(labelName), color: 'white' } : revisionStyle),
-                                                cursor: isEditing ? 'default' : 'pointer',
-                                                ...(needsRevision && !id === selectedId ? { borderLeft: '4px solid #ff4444' } : { borderLeft: borderColor ? `4px solid ${borderColor}` : undefined })
-                                            }}
-                                            onClick={e => {
-                                                if (!isEditing) handleRowClick(e, id)
-                                            }}
-                                            tabIndex={0}
-                                        >
-
-                                            <td onDoubleClick={(e) =>
-                                                handleDoubleClick(e, row, 'startTimeMs')}
-                                                style={{ borderLeft: needsRevision ? 'none' : (borderColor ? `4px solid ${borderColor}` : undefined) }}
-                                            >
-                                                {isEditing ? <input type="number" className="edit-input" value={editFields.startTimeMs ?? ''} onChange={(e) => setEditFields(f => ({ ...f, startTimeMs: e.target.value }))} autoFocus={focusedField === 'startTimeMs'} onClick={(e) => e.stopPropagation()} style={{ width: '100%' }} /> : row.startTimeMs}
-                                            </td>
-                                            <td onDoubleClick={(e) =>
-                                                handleDoubleClick(e, row, 'endTimeMs')}
-                                            >
-                                                {isEditing ? <input type="number" className="edit-input" value={editFields.endTimeMs ?? ''} onChange={(e) => setEditFields(f => ({ ...f, endTimeMs: e.target.value }))} autoFocus={focusedField === 'endTimeMs'} onClick={(e) => e.stopPropagation()} style={{ width: '100%' }} /> : row.endTimeMs}
-                                            </td>
-
-                                            <td onDoubleClick={(e) => handleDoubleClick(e, row, 'labelName')}>
-                                                {isEditing ? (
-                                                    <div className="custom-select-wrapper">
-                                                        <input
-                                                            type="text"
-                                                            className="edit-input custom-select-input"
-                                                            value={editFields.labelName ?? ''}
-                                                            onChange={(e) => handleLabelInputChange(e, id)}
-                                                            onKeyDown={(e) => handleLabelKeyDown(e, id)}
-                                                            autoFocus={focusedField === 'labelName'}
-                                                            onClick={(e) => e.stopPropagation()}
-                                                        />
-                                                        <button className="custom-select-btn" onClick={(e) => toggleDropdown(e, id)} tabIndex={-1}>
-                                                            <FontAwesomeIcon icon={faChevronDown} />
-                                                        </button>
-                                                    </div>
-                                                ) : ( <span>{labelName}</span> )}
-                                            </td>
-
-                                            <td onDoubleClick={(e) => handleDoubleClick(e, row, 'note')}
-                                                style={{
-                                                    maxWidth: '200px',
-                                                    whiteSpace: 'normal',
-                                                    wordWrap: 'break-word',
-                                                    wordBreak: 'break-word',
-                                                    overflow: 'hidden'
-                                                }}
-                                            >
-                                                {isEditing ?
-                                                    <input type="text"
-                                                           className="edit-input"
-                                                           value={editFields.note ?? ''}
-                                                           onChange={e => setEditFields(f => ({ ...f, note: e.target.value }))}
-                                                           autoFocus={focusedField === 'note'}
-                                                           onClick={(e) => e.stopPropagation()}
-                                                           onKeyDown={(e) => {
-                                                               if(e.key === 'Enter') handleEditButton(e, row)
-                                                           }}
-                                                           style={{ width: '100%' }}
-                                                    /> :
-                                                    note
-                                                }
-                                            </td>
-                                            <td className={`action-links`} onClick={(e) => e.stopPropagation()}>
-                                                {isEditing ? (
-                                                    <>
-                                                        <button className="icon-btn editing"
-                                                                onClick={(e) => handleEditButton(e, row)}
-                                                                title="Save changes" style={{ marginRight: 8 }}
-                                                        >
-                                                            <FontAwesomeIcon icon={faFloppyDisk} />
-                                                        </button>
-                                                        <button className="icon-btn editing"
-                                                                title="Cancel editing"
-                                                                onClick={(e) => {
-                                                                    e.preventDefault()
-                                                                    e.stopPropagation()
-                                                                    setEditId(null)
-                                                                    setFocusedField(null)
-                                                                    setActiveDropdown(null)
-                                                                }}>
-                                                            <FontAwesomeIcon icon={faRectangleXmark} />
-                                                        </button>
-                                                    </>
-                                                ) : (
-                                                    <>
-                                                        <button className="icon-btn editing"
-                                                                title="Edit" style={{ marginRight: 8 }}
-                                                                onClick={(e) => handleEditButton(e, row)}
-                                                        >
-                                                            <FontAwesomeIcon icon={faPencil} />
-                                                        </button>
-
-                                                        <button className="icon-btn editing"
-                                                                title="Delete" style={{ marginRight: 8 }}
-                                                                onClick={(e) => handleDelete(e, id)}
-                                                        >
-                                                            <FontAwesomeIcon icon={faTrash} />
-                                                        </button>
-
-                                                        {showRevisionCheckbox && (
-                                                            <label title={sessionStatus === 'NEEDS_REVISION' ? "Uncheck when resolved" : "Request Revision"}
-                                                                   style={{ display: 'inline-flex', alignItems: 'center', cursor: 'pointer' }}>
-                                                                <input
-                                                                    type="checkbox"
-                                                                    checked={!needsRevision}
-                                                                    onChange={(e) => handleToggleRevision(e, id, needsRevision)}
-                                                                    style={{ cursor: 'pointer', width: '16px', height: '16px', accentColor: '#ff4444' }}
-                                                                />
-                                                            </label>
-                                                        )}
-                                                    </>
-                                                )}
-                                            </td>
-                                        </tr>
-                                    )
-                                })
-                            )}
-
-                            <tr>
-                                <td><input type="number" placeholder="Start" className="input-label-detail" value={newRow.startTimeMs} onChange={(e) => setNewRow(r => ({ ...r, startTimeMs: e.target.value }))} style={{ width: '100%' }} /></td>
-                                <td><input type="number" placeholder="End" className="input-label-detail" value={newRow.endTimeMs} onChange={(e) => setNewRow(r => ({ ...r, endTimeMs: e.target.value }))} style={{ width: '100%' }} /></td>
-                                <td>
-                                    <div className="custom-select-wrapper" ref={activeDropdown === 'NEW' ? null : null}>
-                                        <input
-                                            type="text"
-                                            className="input-label-detail custom-select-input"
-                                            placeholder={labelsLoading ? 'Loading...' : 'Label'}
-                                            value={newRow.labelName}
-                                            onChange={(e) => handleLabelInputChange(e, 'NEW')}
-                                            onKeyDown={(e) => handleLabelKeyDown(e, 'NEW')}
-                                            style={{ width: '100%' }}
-                                        />
-                                        <button className="custom-select-btn" onClick={(e) => toggleDropdown(e, 'NEW')} tabIndex={-1}>
-                                            <FontAwesomeIcon icon={faChevronDown} />
-                                        </button>
-                                    </div>
-                                </td>
-                                <td>
-                                    <input type="text"
-                                           placeholder="Note"
-                                           className="input-label-detail"
-                                           value={newRow.note}
-                                           onChange={e => setNewRow(r => ({ ...r, note: e.target.value }))}
-                                           style={{ width: '100%' }}
-                                           onKeyDown={(e) => {
-                                               if (e.key === 'Enter') handleCreate()
-                                           }}
-                                    />
-                                </td>
-                                <td>
-                                    <button className="icon-btn"
-                                            onClick={handleCreate}
-                                            disabled={!hasInputData}
+                                return (
+                                    <tr key={id}
+                                        data-annotation-id={id}
+                                        className={id === selectedId ? 'highlight' : ''}
+                                        style={{
+                                            ...(id === selectedId ? { backgroundColor: getBaseColor(labelName), color: 'white' } : revisionStyle),
+                                            cursor: isEditing ? 'default' : 'pointer',
+                                            ...(needsRevision && !id === selectedId ? { borderLeft: '4px solid #ff4444' } : { borderLeft: borderColor ? `4px solid ${borderColor}` : undefined })
+                                        }}
+                                        onClick={e => {
+                                            if (!isEditing) handleRowClick(e, id)
+                                        }}
+                                        tabIndex={0}
                                     >
-                                        <FontAwesomeIcon icon={faPlus} />
+
+                                        <td onDoubleClick={(e) =>
+                                            handleDoubleClick(e, row, 'startTimeMs')}
+                                            style={{ borderLeft: needsRevision ? 'none' : (borderColor ? `4px solid ${borderColor}` : undefined) }}
+                                        >
+                                            {isEditing ? <input type="number" className="edit-input" value={editFields.startTimeMs ?? ''} onChange={(e) => setEditFields(f => ({ ...f, startTimeMs: e.target.value }))} autoFocus={focusedField === 'startTimeMs'} onClick={(e) => e.stopPropagation()} style={{ width: '100%' }} /> : row.startTimeMs}
+                                        </td>
+                                        <td onDoubleClick={(e) =>
+                                            handleDoubleClick(e, row, 'endTimeMs')}
+                                        >
+                                            {isEditing ? <input type="number" className="edit-input" value={editFields.endTimeMs ?? ''} onChange={(e) => setEditFields(f => ({ ...f, endTimeMs: e.target.value }))} autoFocus={focusedField === 'endTimeMs'} onClick={(e) => e.stopPropagation()} style={{ width: '100%' }} /> : row.endTimeMs}
+                                        </td>
+                                        <td>{(Number(row.endTimeMs) - Number(row.startTimeMs)).toFixed(2)}</td>
+                                        <td>{ampUv == null ? '–' : ampUv.toFixed(0)}</td>
+
+                                        <td onDoubleClick={(e) => handleDoubleClick(e, row, 'labelName')}>
+                                            {isEditing ? (
+                                                <div className="custom-select-wrapper">
+                                                    <input
+                                                        type="text"
+                                                        className="edit-input custom-select-input"
+                                                        value={editFields.labelName ?? ''}
+                                                        onChange={(e) => handleLabelInputChange(e, id)}
+                                                        onKeyDown={(e) => handleLabelKeyDown(e, id)}
+                                                        autoFocus={focusedField === 'labelName'}
+                                                        onClick={(e) => e.stopPropagation()}
+                                                    />
+                                                    <button className="custom-select-btn" onClick={(e) => toggleDropdown(e, id)} tabIndex={-1}>
+                                                        <FontAwesomeIcon icon={faChevronDown} />
+                                                    </button>
+                                                </div>
+                                            ) : ( <span>{labelName}</span> )}
+                                        </td>
+
+                                        <td onDoubleClick={(e) => handleDoubleClick(e, row, 'note')}
+                                            style={{
+                                                maxWidth: '200px',
+                                                whiteSpace: 'normal',
+                                                wordWrap: 'break-word',
+                                                wordBreak: 'break-word',
+                                                overflow: 'hidden'
+                                            }}
+                                        >
+                                            {isEditing ?
+                                                <input type="text"
+                                                       className="edit-input"
+                                                       value={editFields.note ?? ''}
+                                                       onChange={e => setEditFields(f => ({ ...f, note: e.target.value }))}
+                                                       autoFocus={focusedField === 'note'}
+                                                       onClick={(e) => e.stopPropagation()}
+                                                       onKeyDown={(e) => {
+                                                           if(e.key === 'Enter') handleEditButton(e, row)
+                                                       }}
+                                                       style={{ width: '100%' }}
+                                                /> :
+                                                note
+                                            }
+                                        </td>
+                                        <td className={`action-links`} onClick={(e) => e.stopPropagation()}>
+                                            {isEditing ? (
+                                                <>
+                                                    <button className="icon-btn editing"
+                                                            onClick={(e) => handleEditButton(e, row)}
+                                                            title="Save changes" style={{ marginRight: 8 }}
+                                                    >
+                                                        <FontAwesomeIcon icon={faFloppyDisk} />
+                                                    </button>
+                                                    <button className="icon-btn editing"
+                                                            title="Cancel editing"
+                                                            onClick={(e) => {
+                                                                e.preventDefault()
+                                                                e.stopPropagation()
+                                                                setEditId(null)
+                                                                setFocusedField(null)
+                                                                setActiveDropdown(null)
+                                                            }}>
+                                                        <FontAwesomeIcon icon={faRectangleXmark} />
+                                                    </button>
+                                                </>
+                                            ) : (
+                                                <>
+                                                    <button className="icon-btn editing"
+                                                            title="Edit" style={{ marginRight: 8 }}
+                                                            onClick={(e) => handleEditButton(e, row)}
+                                                    >
+                                                        <FontAwesomeIcon icon={faPencil} />
+                                                    </button>
+
+                                                    <button className="icon-btn editing"
+                                                            title="Delete" style={{ marginRight: 8 }}
+                                                            onClick={(e) => handleDelete(e, id)}
+                                                    >
+                                                        <FontAwesomeIcon icon={faTrash} />
+                                                    </button>
+
+                                                    {showRevisionCheckbox && (
+                                                        <label title={sessionStatus === 'NEEDS_REVISION' ? "Uncheck when resolved" : "Request Revision"}
+                                                               style={{ display: 'inline-flex', alignItems: 'center', cursor: 'pointer' }}>
+                                                            <input
+                                                                type="checkbox"
+                                                                checked={!needsRevision}
+                                                                onChange={(e) => handleToggleRevision(e, id, needsRevision)}
+                                                                style={{ cursor: 'pointer', width: '16px', height: '16px', accentColor: '#ff4444' }}
+                                                            />
+                                                        </label>
+                                                    )}
+                                                </>
+                                            )}
+                                        </td>
+                                    </tr>
+                                )
+                            })
+                        )}
+
+                        <tr>
+                            <td><input type="number" placeholder="Start" className="input-label-detail" value={newRow.startTimeMs} onChange={(e) => setNewRow(r => ({ ...r, startTimeMs: e.target.value }))} style={{ width: '100%' }} /></td>
+                            <td><input type="number" placeholder="End" className="input-label-detail" value={newRow.endTimeMs} onChange={(e) => setNewRow(r => ({ ...r, endTimeMs: e.target.value }))} style={{ width: '100%' }} /></td>
+                            <td></td>
+                            <td></td>
+                            <td>
+                                <div className="custom-select-wrapper" ref={activeDropdown === 'NEW' ? null : null}>
+                                    <input
+                                        type="text"
+                                        className="input-label-detail custom-select-input"
+                                        placeholder={labelsLoading ? 'Loading...' : 'Label'}
+                                        value={newRow.labelName}
+                                        onChange={(e) => handleLabelInputChange(e, 'NEW')}
+                                        onKeyDown={(e) => handleLabelKeyDown(e, 'NEW')}
+                                        style={{ width: '100%' }}
+                                    />
+                                    <button className="custom-select-btn" onClick={(e) => toggleDropdown(e, 'NEW')} tabIndex={-1}>
+                                        <FontAwesomeIcon icon={faChevronDown} />
                                     </button>
-                                </td>
-                            </tr>
-                            </tbody>
-                        </table>
-                    </div>
+                                </div>
+                            </td>
+                            <td>
+                                <input type="text"
+                                       placeholder="Note"
+                                       className="input-label-detail"
+                                       value={newRow.note}
+                                       onChange={e => setNewRow(r => ({ ...r, note: e.target.value }))}
+                                       style={{ width: '100%' }}
+                                       onKeyDown={(e) => {
+                                           if (e.key === 'Enter') handleCreate()
+                                       }}
+                                />
+                            </td>
+                            <td>
+                                <button className="icon-btn"
+                                        onClick={handleCreate}
+                                        disabled={!hasInputData}
+                                >
+                                    <FontAwesomeIcon icon={faPlus} />
+                                </button>
+                            </td>
+                        </tr>
+                        </tbody>
+                    </table>
+                </div>
             )}
 
             {!loading && activeDropdown && (

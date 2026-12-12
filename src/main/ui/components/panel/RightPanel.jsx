@@ -4,12 +4,13 @@ import './RightPanel.css';
 import TopControl from "../control/TopControl.jsx";
 
 export default function RightPanel({
-      session,
-      annotations,
-      channelId,
-      currentChannel,
-      loading
-}) {
+                                       session,
+                                       annotations,
+                                       samples,
+                                       channelId,
+                                       currentChannel,
+                                       loading
+                                   }) {
     const hasPendingRevisions = Array.isArray(annotations) && annotations.some(a => a.needsRevision);
 
     return (
@@ -42,6 +43,7 @@ export default function RightPanel({
                             <LabelTable
                                 channelId={channelId}
                                 annotations={annotations}
+                                samples={samples}
                                 sessionStatus={session.sessionStatus}
                                 loading={loading}
                             />

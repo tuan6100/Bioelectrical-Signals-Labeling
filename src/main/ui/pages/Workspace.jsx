@@ -290,7 +290,8 @@ export default function Workspace({ sessionId }) {
                     <div className="panel panel-right">
                         <RightPanel
                             session={session}
-                            annotations={annotations} // TRUYỀN THẲNG BIẾN ANNOTATIONS TỪ USEMEMO
+                            annotations={annotations}
+                            samples={(selectedSignal || defaultSignal)?.samples}
                             channelId={channelId}
                             startPosition={startPosition}
                             onStartPositionChange={setStartPosition}

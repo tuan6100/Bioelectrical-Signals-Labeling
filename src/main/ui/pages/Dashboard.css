@@ -430,3 +430,209 @@
     text-decoration: underline;
     color: #1d4ed8;
 }
+
+/* Import notification banner */
+.import-notice {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 10px 14px;
+    margin-bottom: 10px;
+    border-radius: 6px;
+    border: 1px solid transparent;
+    font-size: 13px;
+    flex-shrink: 0;
+}
+
+.import-notice-success {
+    background: #ecfdf5;
+    border-color: #6ee7b7;
+    color: #065f46;
+}
+
+.import-notice-warning {
+    background: #fffbeb;
+    border-color: #fcd34d;
+    color: #92400e;
+}
+
+.import-notice-error {
+    background: #fef2f2;
+    border-color: #fca5a5;
+    color: #991b1b;
+}
+
+.import-notice-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+}
+
+.import-notice-summary {
+    font-weight: 600;
+}
+
+.import-notice-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.import-notice-action-btn {
+    background: #ffffff;
+    border: 1px solid currentColor;
+    color: inherit;
+    border-radius: 4px;
+    padding: 3px 8px;
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+}
+
+.import-notice-action-btn:hover {
+    opacity: 0.85;
+}
+
+.import-notice-close {
+    background: transparent;
+    border: none;
+    color: inherit;
+    font-size: 18px;
+    line-height: 1;
+    cursor: pointer;
+    padding: 0 4px;
+    opacity: 0.7;
+}
+
+.import-notice-close:hover {
+    opacity: 1;
+}
+
+.import-notice-pills {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+}
+
+.import-locate-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 9px;
+    border-radius: 999px;
+    border: 1px solid transparent;
+    font-size: 12px;
+    cursor: pointer;
+    transition: transform 0.12s ease, box-shadow 0.15s ease;
+    max-width: 260px;
+}
+
+.import-locate-pill:hover {
+    transform: translateY(-1px);
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12);
+}
+
+.import-locate-pill-imported {
+    background: #d1fae5;
+    border-color: #34d399;
+    color: #065f46;
+}
+
+.import-locate-pill-existing {
+    background: #fef3c7;
+    border-color: #f59e0b;
+    color: #92400e;
+}
+
+.import-locate-pill.active {
+    box-shadow: 0 0 0 2px #2563eb;
+}
+
+.import-locate-pill-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.import-locate-pill-row {
+    font-weight: 700;
+    opacity: 0.85;
+    flex-shrink: 0;
+}
+
+.import-locate-more {
+    font-size: 12px;
+    opacity: 0.8;
+}
+
+.import-notice-errors {
+    margin: 0;
+    padding-left: 18px;
+    font-size: 12px;
+    max-height: 90px;
+    overflow-y: auto;
+}
+
+/* Row highlight styling */
+.session-file-cell {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+}
+
+.session-highlight-tag {
+    display: inline-block;
+    padding: 1px 6px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 1.4;
+}
+
+.session-highlight-tag-imported {
+    background: #10b981;
+    color: #ffffff;
+}
+
+.session-highlight-tag-existing {
+    background: #f59e0b;
+    color: #ffffff;
+}
+
+@keyframes sessionRowPulseImported {
+    0% { background-color: #a7f3d0; }
+    50% { background-color: #d1fae5; }
+    100% { background-color: #ecfdf5; }
+}
+
+@keyframes sessionRowPulseExisting {
+    0% { background-color: #fde68a; }
+    50% { background-color: #fef3c7; }
+    100% { background-color: #fffbeb; }
+}
+
+.sessions-table tbody tr.session-row-highlight-imported td {
+    background-color: #d1fae5 !important;
+    animation: sessionRowPulseImported 1.6s ease-out 2;
+}
+
+.sessions-table tbody tr.session-row-highlight-imported td:first-child {
+    box-shadow: inset 4px 0 0 #10b981;
+}
+
+.sessions-table tbody tr.session-row-highlight-existing td {
+    background-color: #fef3c7 !important;
+    animation: sessionRowPulseExisting 1.6s ease-out 2;
+}
+
+.sessions-table tbody tr.session-row-highlight-existing td:first-child {
+    box-shadow: inset 4px 0 0 #f59e0b;
+}
+
+.sessions-table tbody tr.session-row-highlight-focused td {
+    border-top: 2px solid #2563eb;
+    border-bottom: 2px solid #2563eb;
+}
