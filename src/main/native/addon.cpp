@@ -4,6 +4,8 @@
 #include "fast_number_parser.hpp"
 #include "natus_parser.hpp"
 #include <charconv>
+#include <cmath>
+#include <cstring>
 #include <sstream>
 
 
@@ -42,9 +44,8 @@ Napi::Object convertParseResultToJs(Napi::Env env, const biosignal::NatusParseRe
         chObj.Set("subsampledKhz", Napi::Number::New(env, ch.subsampledKhz));
         chObj.Set("durationMs", Napi::Number::New(env, ch.durationMs));
         Napi::Float64Array samplesArr = Napi::Float64Array::New(env, ch.samples.size());
-        double* pSamples = samplesArr.Data();
-        for (size_t s = 0; s < ch.samples.size(); ++s) {
-            pSamples[s] = ch.samples[s];
+        if (!ch.samples.empty()) {
+            std::memcpy(samplesArr.Data(), ch.samples.data(), ch.samples.size() * sizeof(double));
         }
         chObj.Set("samples", samplesArr);
         std::string jsonStr;
@@ -53,8 +54,13 @@ Napi::Object convertParseResultToJs(Napi::Env env, const biosignal::NatusParseRe
         char numBuf[32];
         for (size_t s = 0; s < ch.samples.size(); ++s) {
             if (s > 0) jsonStr.push_back(',');
-            auto [ptr, ec] = std::to_chars(numBuf, numBuf + sizeof(numBuf), ch.samples[s]);
-            jsonStr.append(numBuf, ptr - numBuf);
+            double val = std::isfinite(ch.samples[s]) ? ch.samples[s] : 0.0;
+            auto [ptr, ec] = std::to_chars(numBuf, numBuf + sizeof(numBuf), val);
+            if (ec == std::errc()) {
+                jsonStr.append(numBuf, ptr - numBuf);
+            } else {
+                jsonStr.push_back('0');
+            }
         }
         jsonStr.push_back(']');
         chObj.Set("rawSamplesJson", Napi::String::New(env, jsonStr));
@@ -70,10 +76,18 @@ Napi::Value parseNatusText(const Napi::CallbackInfo& info) {
         Napi::TypeError::New(env, "String expected").ThrowAsJavaScriptException();
         return env.Null();
     }
-    std::string text = info[0].As<Napi::String>().Utf8Value();
-    std::string fileName = info.Length() > 1 && info[1].IsString() ? info[1].As<Napi::String>().Utf8Value() : "";
-    biosignal::NatusParseResult res = biosignal::NatusParser::parseText(std::move(text), fileName);
-    return convertParseResultToJs(env, res);
+    try {
+        std::string text = info[0].As<Napi::String>().Utf8Value();
+        std::string fileName = info.Length() > 1 && info[1].IsString() ? info[1].As<Napi::String>().Utf8Value() : "";
+        biosignal::NatusParseResult res = biosignal::NatusParser::parseText(std::move(text), fileName);
+        return convertParseResultToJs(env, res);
+    } catch (const std::exception& e) {
+        Napi::Error::New(env, e.what()).ThrowAsJavaScriptException();
+        return env.Null();
+    } catch (...) {
+        Napi::Error::New(env, "Unknown native error in parseNatusText").ThrowAsJavaScriptException();
+        return env.Null();
+    }
 }
 
 Napi::Value parseNatusFile(const Napi::CallbackInfo& info) {
@@ -82,12 +96,15 @@ Napi::Value parseNatusFile(const Napi::CallbackInfo& info) {
         Napi::TypeError::New(env, "File path string expected").ThrowAsJavaScriptException();
         return env.Null();
     }
-    std::string filePath = info[0].As<Napi::String>().Utf8Value();
     try {
+        std::string filePath = info[0].As<Napi::String>().Utf8Value();
         biosignal::NatusParseResult res = biosignal::NatusParser::parseFile(filePath);
         return convertParseResultToJs(env, res);
     } catch (const std::exception& e) {
         Napi::Error::New(env, e.what()).ThrowAsJavaScriptException();
+        return env.Null();
+    } catch (...) {
+        Napi::Error::New(env, "Unknown native error in parseNatusFile").ThrowAsJavaScriptException();
         return env.Null();
     }
 }
@@ -102,10 +119,16 @@ Napi::Value findNearestTimePoint(const Napi::CallbackInfo& info) {
     std::vector<double> timeSeries;
     if (info[1].IsTypedArray()) {
         Napi::TypedArray typedArr = info[1].As<Napi::TypedArray>();
-        Napi::Float64Array f64 = typedArr.As<Napi::Float64Array>();
-        timeSeries.resize(f64.ElementLength());
-        for (size_t i = 0; i < f64.ElementLength(); ++i) {
-            timeSeries[i] = f64[i];
+        if (typedArr.TypedArrayType() == napi_float64_array) {
+            Napi::Float64Array f64 = typedArr.As<Napi::Float64Array>();
+            timeSeries.assign(f64.Data(), f64.Data() + f64.ElementLength());
+        } else {
+            Napi::Object obj = typedArr.As<Napi::Object>();
+            size_t len = typedArr.ElementLength();
+            timeSeries.resize(len);
+            for (size_t i = 0; i < len; ++i) {
+                timeSeries[i] = obj.Get(static_cast<uint32_t>(i)).As<Napi::Number>().DoubleValue();
+            }
         }
     } else if (info[1].IsArray()) {
         Napi::Array arr = info[1].As<Napi::Array>();
@@ -148,9 +171,18 @@ Napi::Value buildSignalPoints(const Napi::CallbackInfo& info) {
         std::string rawStr = info[0].As<Napi::String>().Utf8Value();
         samples = biosignal::FastNumberParser::parseSamples(rawStr, 1.0);
     } else if (info[0].IsTypedArray()) {
-        Napi::Float64Array f64 = info[0].As<Napi::Float64Array>();
-        samples.resize(f64.ElementLength());
-        for (size_t i = 0; i < f64.ElementLength(); ++i) samples[i] = f64[i];
+        Napi::TypedArray typedArr = info[0].As<Napi::TypedArray>();
+        if (typedArr.TypedArrayType() == napi_float64_array) {
+            Napi::Float64Array f64 = typedArr.As<Napi::Float64Array>();
+            samples.assign(f64.Data(), f64.Data() + f64.ElementLength());
+        } else {
+            Napi::Object obj = typedArr.As<Napi::Object>();
+            size_t len = typedArr.ElementLength();
+            samples.resize(len);
+            for (size_t i = 0; i < len; ++i) {
+                samples[i] = obj.Get(static_cast<uint32_t>(i)).As<Napi::Number>().DoubleValue();
+            }
+        }
     } else if (info[0].IsArray()) {
         Napi::Array arr = info[0].As<Napi::Array>();
         samples.resize(arr.Length());
@@ -169,11 +201,13 @@ Napi::Value buildSignalPoints(const Napi::CallbackInfo& info) {
     for (size_t i = 0; i < points.size(); ++i) {
         if (i > 0) json.push_back(',');
         json += "{\"time\":";
-        auto [p1, e1] = std::to_chars(buf, buf + sizeof(buf), points[i].time);
-        json.append(buf, p1 - buf);
+        double tVal = std::isfinite(points[i].time) ? points[i].time : 0.0;
+        auto [p1, e1] = std::to_chars(buf, buf + sizeof(buf), tVal);
+        if (e1 == std::errc()) json.append(buf, p1 - buf); else json.push_back('0');
         json += ",\"value\":";
-        auto [p2, e2] = std::to_chars(buf, buf + sizeof(buf), points[i].value);
-        json.append(buf, p2 - buf);
+        double vVal = std::isfinite(points[i].value) ? points[i].value : 0.0;
+        auto [p2, e2] = std::to_chars(buf, buf + sizeof(buf), vVal);
+        if (e2 == std::errc()) json.append(buf, p2 - buf); else json.push_back('0');
         json.push_back('}');
     }
     json.push_back(']');

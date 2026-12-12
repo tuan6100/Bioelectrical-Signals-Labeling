@@ -55,24 +55,31 @@ std::string NatusParser::readUtf16leFile(const std::string& filePath) {
         utf8Path.push_back(static_cast<char8_t>(c));
     }
     std::filesystem::path p(utf8Path);
-    if (!std::filesystem::exists(p)) {
+    std::error_code ec;
+    if (!std::filesystem::exists(p, ec) || ec) {
         throw std::runtime_error("Cannot open file: " + filePath + " (Reason: File does not exist)");
     }
-    if (std::filesystem::is_directory(p)) {
+    if (std::filesystem::is_directory(p, ec) && !ec) {
         throw std::runtime_error("Cannot open file: " + filePath + " (Reason: Path is a directory, not a file)");
     }
     std::ifstream file(p, std::ios::binary | std::ios::ate);
     if (!file.is_open()) {
-        std::string reason = std::strerror(errno);
+        const char* errStr = std::strerror(errno);
+        std::string reason = errStr ? errStr : "Unknown I/O error";
         throw std::runtime_error("Cannot open file: " + filePath + " (Reason: " + reason + " / Check file permissions or lock status)");
     }
     std::streamsize fileSize = file.tellg();
     if (fileSize < 2) {
         return "";
     }
-    std::vector<uint8_t> buffer(fileSize);
+    std::vector<uint8_t> buffer(static_cast<size_t>(fileSize));
     file.seekg(0, std::ios::beg);
     file.read(reinterpret_cast<char*>(buffer.data()), fileSize);
+    std::streamsize bytesRead = file.gcount();
+    if (bytesRead < 2) {
+        return "";
+    }
+    buffer.resize(static_cast<size_t>(bytesRead));
     size_t startOffset = 0;
     if (buffer[0] == 0xFF && buffer[1] == 0xFE) {
         startOffset = 2;
@@ -183,7 +190,7 @@ NatusParseResult NatusParser::parseText(std::string text, const std::string& fil
     };
 
     std::vector<Section> sections;
-    Section* currentSection = nullptr;
+    size_t currentSectionIdx = static_cast<size_t>(-1);
 
     std::unordered_map<std::string, std::string> allKeyValues;
 
@@ -208,8 +215,8 @@ NatusParseResult NatusParser::parseText(std::string text, const std::string& fil
                     std::string pathStr = trim(header.substr(0, dash));
                     std::string nameStr = trim(header.substr(dash + 1));
 
-                    sections.push_back(Section{pathStr, nameStr, {}});
-                    currentSection = &sections.back();
+                    sections.push_back(Section{std::move(pathStr), std::move(nameStr), {}});
+                    currentSectionIdx = sections.size() - 1;
 
                     // Check for inline kv after ]
                     std::string rest = trim(line.substr(closeBracket + 1));
@@ -218,7 +225,7 @@ NatusParseResult NatusParser::parseText(std::string text, const std::string& fil
                         if (eq != std::string::npos) {
                             std::string k = trim(rest.substr(0, eq));
                             std::string v = trim(rest.substr(eq + 1));
-                            currentSection->kvs[k] = v;
+                            sections[currentSectionIdx].kvs[k] = v;
                             allKeyValues[k] = v;
                         }
                     }
@@ -231,8 +238,8 @@ NatusParseResult NatusParser::parseText(std::string text, const std::string& fil
         if (eq != std::string::npos) {
             std::string k = trim(line.substr(0, eq));
             std::string v = trim(line.substr(eq + 1));
-            if (currentSection) {
-                currentSection->kvs[k] = v;
+            if (currentSectionIdx < sections.size()) {
+                sections[currentSectionIdx].kvs[k] = v;
             }
             allKeyValues[k] = v;
         }
@@ -264,31 +271,39 @@ NatusParseResult NatusParser::parseText(std::string text, const std::string& fil
     std::vector<RawSweep> traceSweeps;
     int lastChannelNumber = 1;
 
+    static const std::unordered_map<std::string, std::string> emptyKvs;
+    auto findValue = [](const std::unordered_map<std::string, std::string>& map,
+                        const std::string& key) -> const std::string* {
+        auto it = map.find(key);
+        return it != map.end() ? &it->second : nullptr;
+    };
+
     for (size_t sIdx = 0; sIdx < sections.size(); ++sIdx) {
         const auto& sec = sections[sIdx];
         std::string nameLower = toLower(sec.name);
 
-        std::unordered_map<std::string, std::string> parentKvs;
+        const std::unordered_map<std::string, std::string>* parentKvsPtr = &emptyKvs;
         size_t lastDot = sec.path.rfind('.');
         if (lastDot != std::string::npos) {
             std::string parentPath = sec.path.substr(0, lastDot);
             for (const auto& otherSec : sections) {
                 if (otherSec.path == parentPath) {
-                    parentKvs = otherSec.kvs;
+                    parentKvsPtr = &otherSec.kvs;
                     break;
                 }
             }
         }
+        const auto& parentKvs = *parentKvsPtr;
 
         int channelNumber = lastChannelNumber;
-        auto itCh = sec.kvs.find("Channel number");
-        if (itCh == sec.kvs.end()) itCh = sec.kvs.find("Channel Number");
-        if (itCh == sec.kvs.end()) itCh = parentKvs.find("Channel number");
-        if (itCh == sec.kvs.end()) itCh = parentKvs.find("Channel Number");
+        const std::string* chStr = findValue(sec.kvs, "Channel number");
+        if (!chStr) chStr = findValue(sec.kvs, "Channel Number");
+        if (!chStr) chStr = findValue(parentKvs, "Channel number");
+        if (!chStr) chStr = findValue(parentKvs, "Channel Number");
 
-        if (itCh != sec.kvs.end()) {
+        if (chStr != nullptr) {
             double chVal = 0.0;
-            if (FastNumberParser::parseDouble(itCh->second, chVal)) {
+            if (FastNumberParser::parseDouble(*chStr, chVal)) {
                 channelNumber = static_cast<int>(chVal);
                 lastChannelNumber = channelNumber;
             }
