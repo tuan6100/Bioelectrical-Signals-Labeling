@@ -2,7 +2,16 @@ import SessionRow from './SessionRow';
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
 import { faSort, faSortUp, faSortDown } from '@fortawesome/free-solid-svg-icons';
 
-export default function SessionsTable({ sessions, onOpenSession, onDelete, sortConfig, onSort }) {
+export default function SessionsTable({
+    sessions,
+    onOpenSession,
+    onDelete,
+    sortConfig,
+    onSort,
+    highlightedSessions = {},
+    focusedSessionId = null,
+    containerRef = null,
+}) {
     const getSortIcon = (key) => {
         if (!sortConfig || sortConfig.key !== key) {
             return faSort;
@@ -17,12 +26,15 @@ export default function SessionsTable({ sessions, onOpenSession, onDelete, sortC
     };
 
     return (
-        <div style={{
-            flex: 1,
-            overflowY: 'auto',
-            border: '1px solid #eee',
-            borderRadius: '4px'
-        }}>
+        <div
+            ref={containerRef}
+            style={{
+                flex: 1,
+                overflowY: 'auto',
+                border: '1px solid #eee',
+                borderRadius: '4px'
+            }}
+        >
             <table className="sessions-table" style={{
                 width: '100%',
                 borderCollapse: 'collapse'
@@ -58,15 +70,20 @@ export default function SessionsTable({ sessions, onOpenSession, onDelete, sortC
                 </tr>
                 </thead>
                 <tbody>
-                {sessions.map((session, idx) => (
-                    <SessionRow
-                        key={session.sessionId}
-                        session={session}
-                        index={idx}
-                        onOpenSession={onOpenSession}
-                        onDelete={onDelete}
-                    />
-                ))}
+                {sessions.map((session, idx) => {
+                    const idKey = String(session.sessionId);
+                    return (
+                        <SessionRow
+                            key={session.sessionId}
+                            session={session}
+                            index={idx}
+                            onOpenSession={onOpenSession}
+                            onDelete={onDelete}
+                            highlightType={highlightedSessions[idKey] || null}
+                            isFocused={focusedSessionId != null && String(focusedSessionId) === idKey}
+                        />
+                    );
+                })}
                 </tbody>
             </table>
         </div>
