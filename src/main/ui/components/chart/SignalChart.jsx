@@ -3,7 +3,14 @@ import {fetchCreateAnnotation, fetchDeleteAnnotation, fetchGetAllLabels, fetchUp
 import './SignalChart.css';
 import LabelContextMenu from './LabelContextMenu.jsx';
 import {NavControl} from "../control/NavControl.jsx";
-import {makeSound, stopSound} from "../../hooks/useSound.js";
+import {
+    DEFAULT_PLAYBACK_SPEED,
+    PLAYBACK_SPEED_OPTIONS,
+    makeSound,
+    playSignalFrom,
+    setPlaybackRate,
+    stopSound
+} from "../../hooks/useSound.js";
 import {getBaseColor} from "../../hooks/useLabelColor.js";
 import {DIVS, TIME_PER_DIV_MS, UV_PER_DIV, stepLevel} from "../../hooks/signalScale.js";
 
@@ -36,12 +43,19 @@ export default function SignalChart({
     const topScrollRef = useRef(null);
     const topInnerRef = useRef(null);
     const programmaticScrollRef = useRef(false);
+    const programmaticScrollTimerRef = useRef(null);
     const scrollRafRef = useRef(null);
 
     const [manualUvPerDiv, setManualUvPerDiv] = useState(null);
     const [verticalOffset, setVerticalOffset] = useState(0);
     const [playheadMs, setPlayheadMs] = useState(null);
+    const [playbackSpeed, setPlaybackSpeed] = useState(DEFAULT_PLAYBACK_SPEED);
+    const playbackSpeedRef = useRef(DEFAULT_PLAYBACK_SPEED);
     const playRafRef = useRef(null);
+    const isPlayingRef = useRef(false);
+    const isUserSeekingRef = useRef(false);
+    const seekDebounceTimerRef = useRef(null);
+    const startPlaybackAtRef = useRef(null);
 
     const [contextMenu, setContextMenu] = useState({
         visible: false,
@@ -239,7 +253,12 @@ export default function SignalChart({
         const range = renderViewport.endMs - renderViewport.startMs;
         if (range <= 0) return;
         const newStart = Math.max(0, Math.min(renderViewport.startMs + range * fraction, effectiveDurationMs - range));
-        onViewportChange({ startMs: newStart, endMs: newStart + range });
+        const nextViewport = { startMs: newStart, endMs: newStart + range };
+        latestViewportRef.current = nextViewport;
+        onViewportChange(nextViewport);
+        if (isPlayingRef.current && startPlaybackAtRef.current) {
+            startPlaybackAtRef.current(newStart);
+        }
     }, [renderViewport, effectiveDurationMs, onViewportChange]);
 
     useEffect(() => {
@@ -304,13 +323,20 @@ export default function SignalChart({
         const maxScroll = Math.max(0, inner.scrollWidth - containerWidth);
         const maxStart = Math.max(0, effectiveDurationMs - viewportSpan);
         const proportion = maxStart > 0 ? (viewport.startMs / maxStart) : 0;
+        const targetScrollLeft = Math.round(proportion * maxScroll);
+        if (Math.abs(container.scrollLeft - targetScrollLeft) <= 1) return;
+
         programmaticScrollRef.current = true;
+        if (programmaticScrollTimerRef.current) {
+            clearTimeout(programmaticScrollTimerRef.current);
+        }
         try {
-            container.scrollLeft = Math.round(proportion * maxScroll);
+            container.scrollLeft = targetScrollLeft;
         } finally {
-            window.setTimeout(
-                () => programmaticScrollRef.current = false ,
-                30);
+            programmaticScrollTimerRef.current = window.setTimeout(() => {
+                programmaticScrollRef.current = false;
+                programmaticScrollTimerRef.current = null;
+            }, 30);
         }
     }, [dimensions.width, effectiveDurationMs, renderViewport.startMs, renderViewport.endMs, viewport.startMs]);
 
@@ -329,7 +355,24 @@ export default function SignalChart({
             const maxStart = Math.max(0, effectiveDurationMs - viewportSpan);
             const newStart = proportion * maxStart;
             const newEnd = newStart + viewportSpan;
-            onViewportChange({ startMs: newStart, endMs: newEnd });
+            const nextViewport = { startMs: newStart, endMs: newEnd };
+            latestViewportRef.current = nextViewport;
+            onViewportChange(nextViewport);
+
+            if (isPlayingRef.current) {
+                isUserSeekingRef.current = true;
+                setPlayheadMs(newStart);
+                if (seekDebounceTimerRef.current) {
+                    clearTimeout(seekDebounceTimerRef.current);
+                }
+                seekDebounceTimerRef.current = window.setTimeout(() => {
+                    seekDebounceTimerRef.current = null;
+                    isUserSeekingRef.current = false;
+                    if (isPlayingRef.current && startPlaybackAtRef.current) {
+                        startPlaybackAtRef.current(newStart);
+                    }
+                }, 100);
+            }
         });
     };
 
@@ -1083,7 +1126,7 @@ export default function SignalChart({
 
     useEffect(() => {
         const handleKeyDown = (e) => {
-            if (e.target && ['INPUT', 'TEXTAREA'].includes(e.target.tagName)) return;
+            if (e.target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName)) return;
             if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)) {
                 return;
             }
@@ -1123,44 +1166,105 @@ export default function SignalChart({
     const stopPlayback = useCallback(() => {
         if (playRafRef.current != null) cancelAnimationFrame(playRafRef.current);
         playRafRef.current = null;
+        if (seekDebounceTimerRef.current != null) {
+            clearTimeout(seekDebounceTimerRef.current);
+            seekDebounceTimerRef.current = null;
+        }
+        isUserSeekingRef.current = false;
+        isPlayingRef.current = false;
         stopSound();
         setPlayheadMs(null);
     }, []);
 
-    useEffect(() => stopPlayback, [stopPlayback, samples]);
+    useEffect(() => {
+        return () => {
+            stopPlayback();
+            if (programmaticScrollTimerRef.current != null) {
+                clearTimeout(programmaticScrollTimerRef.current);
+                programmaticScrollTimerRef.current = null;
+            }
+        };
+    }, [stopPlayback, samples]);
 
-    // Continuous playback from the left edge of the view; the view flips page by page with the sound.
-    const startPlayback = useCallback(() => {
+    const handlePlaybackSpeedChange = useCallback((e) => {
+        const nextSpeed = Number(e.target.value);
+        if (!Number.isFinite(nextSpeed) || nextSpeed <= 0) return;
+        setPlaybackSpeed(nextSpeed);
+        playbackSpeedRef.current = nextSpeed;
+        setPlaybackRate(nextSpeed);
+    }, []);
+
+    // Continuous playback starting from `fromMs`; the view flips page by page when the playhead crosses the right edge.
+    const startPlaybackAt = useCallback((fromMs) => {
         if (!samples || samples.length === 0) return;
-        stopPlayback();
-        const fromMs = renderViewport.startMs;
-        const chunk = samples.filter(s => s.time >= fromMs);
-        const played = makeSound(chunk, samplingRateHz);
-        if (!played) return;
+        if (playRafRef.current != null) {
+            cancelAnimationFrame(playRafRef.current);
+            playRafRef.current = null;
+        }
+        if (seekDebounceTimerRef.current != null) {
+            clearTimeout(seekDebounceTimerRef.current);
+            seekDebounceTimerRef.current = null;
+        }
+        isUserSeekingRef.current = false;
+
+        const firstMs = samples[0].time;
+        const lastMs = samples[samples.length - 1].time;
+        const clampedStartMs = Math.max(firstMs, Math.min(fromMs, lastMs));
+        const played = playSignalFrom(samples, samplingRateHz, clampedStartMs, playbackSpeedRef.current);
+        if (!played) {
+            stopPlayback();
+            return;
+        }
+        isPlayingRef.current = true;
+        setPlayheadMs(clampedStartMs);
+
         const { ctx, source } = played;
-        const t0 = ctx.currentTime;
-        const lastMs = chunk[chunk.length - 1].time;
+        let lastCtxTime = ctx.currentTime;
+        let signalPosMs = clampedStartMs;
         const tick = () => {
-            const t = fromMs + (ctx.currentTime - t0) * 1000;
-            if (t >= lastMs || !source.isPlaying) { stopPlayback(); return; }
-            setPlayheadMs(t);
-            const vp = latestViewportRef.current;
-            const span = vp.endMs - vp.startMs;
-            if (t < vp.startMs || t > vp.endMs) {
-                const start = Math.max(0, Math.min(t, effectiveDurationMs - span));
-                onViewportChange({ startMs: start, endMs: start + span });
+            if (!isPlayingRef.current || !source.isPlaying) {
+                stopPlayback();
+                return;
+            }
+            const now = ctx.currentTime;
+            const dtSec = Math.max(0, now - lastCtxTime);
+            lastCtxTime = now;
+            const prevSignalPosMs = signalPosMs;
+            signalPosMs += dtSec * 1000 * playbackSpeedRef.current;
+            if (signalPosMs >= lastMs) {
+                stopPlayback();
+                return;
+            }
+            if (!isUserSeekingRef.current) {
+                setPlayheadMs(signalPosMs);
+                const vp = latestViewportRef.current;
+                const span = vp.endMs - vp.startMs;
+                if (prevSignalPosMs <= vp.endMs && signalPosMs > vp.endMs) {
+                    const start = Math.max(0, Math.min(signalPosMs, effectiveDurationMs - span));
+                    const nextViewport = { startMs: start, endMs: start + span };
+                    latestViewportRef.current = nextViewport;
+                    onViewportChange(nextViewport);
+                }
             }
             playRafRef.current = requestAnimationFrame(tick);
         };
         playRafRef.current = requestAnimationFrame(tick);
-    }, [samples, samplingRateHz, renderViewport.startMs, effectiveDurationMs, onViewportChange, stopPlayback]);
+    }, [samples, samplingRateHz, effectiveDurationMs, onViewportChange, stopPlayback]);
+
+    useEffect(() => {
+        startPlaybackAtRef.current = startPlaybackAt;
+    }, [startPlaybackAt]);
+
+    const startPlayback = useCallback(() => {
+        startPlaybackAt(renderViewport.startMs);
+    }, [startPlaybackAt, renderViewport.startMs]);
 
     const handlePlayLabelAudio = useCallback((label) => {
         if (!label || !samples || samples.length === 0) return;
         stopPlayback();
         const chunk = samples.filter(s => s.time >= label.startTimeMs && s.time <= label.endTimeMs);
         if (chunk.length > 0) {
-            makeSound(chunk, samplingRateHz);
+            makeSound(chunk, samplingRateHz, playbackSpeedRef.current);
         } else {
             console.warn("No signal data found for this label.");
         }
@@ -1232,6 +1336,17 @@ export default function SignalChart({
                     ? <button onClick={startPlayback} title="Play from this page" aria-label="Play">▶ Play</button>
                     : <button onClick={stopPlayback} title="Stop" aria-label="Stop">■ Stop</button>}
                 <button onClick={() => panBy(1)} title="Next page" aria-label="Next page">▶</button>
+                <select
+                    className="chart-speed-select"
+                    value={playbackSpeed}
+                    onChange={handlePlaybackSpeedChange}
+                    title="Audio playback speed"
+                    aria-label="Audio playback speed"
+                >
+                    {PLAYBACK_SPEED_OPTIONS.map((rate) => (
+                        <option key={rate} value={rate}>{rate}x</option>
+                    ))}
+                </select>
             </div>
         </div>
     );
