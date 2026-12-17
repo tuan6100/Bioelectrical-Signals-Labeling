@@ -85,26 +85,26 @@ ipcMain.on('label:exportExcel', async (event, sessionId, channelId) => {
     const targetDir = path.join(baseDir, folderName);
     await fs.promises.mkdir(targetDir, { recursive: true })
     const targetPath = path.join(targetDir, baseName)
-    try {
-        await saveSessionToExcel(sessionId, channelId, targetPath)
-        toggleSessionExported(sessionId, true)
-    } catch (error) {
-        if (error.code === 'EBUSY' || error.code === 'EPERM') {
+    // Keep offering Retry while the file is locked (e.g. still open in Excel) so a second failure isn't silently lost
+    while (true) {
+        try {
+            await saveSessionToExcel(sessionId, channelId, targetPath)
+            toggleSessionExported(sessionId, true)
+            return
+        } catch (error) {
+            if (error.code !== 'EBUSY' && error.code !== 'EPERM') {
+                dialog.showErrorBox('Export Error', error.message)
+                console.trace(error)
+                return
+            }
             const response = await dialog.showMessageBox({
                 type: 'warning',
                 buttons: ['Retry', 'Cancel'],
                 defaultId: 0,
                 title: 'File is opening',
-                message: 'Please close the file before exporting labels.',
+                message: 'Please close the file in Excel, then click Retry.',
             })
-            if (response.response === 0) {
-                await new Promise(resolve => setTimeout(resolve, 1000))
-                await saveSessionToExcel(sessionId, targetPath)
-                toggleSessionExported(sessionId, true)
-            }
-        } else {
-            dialog.showErrorBox('Export Error', error.message)
-            console.trace(error)
+            if (response.response !== 0) return
         }
     }
 })

@@ -12,6 +12,9 @@ export default function RightPanel({
                                        loading
                                    }) {
     const hasPendingRevisions = Array.isArray(annotations) && annotations.some(a => a.needsRevision);
+    // File name format: "<ID> - <time> - <muscle> - <state>.txt"; last two parts are muscle and state
+    const nameParts = (session?.inputFileName || '').replace(/\.[^.]+$/, '').split(' - ');
+    const muscleInfo = nameParts.length >= 4 ? nameParts.slice(-2).join(' - ') : '-';
 
     return (
         <div className="right-panel-root">
@@ -35,6 +38,7 @@ export default function RightPanel({
                             <div><strong>Start time:</strong> {session.sessionStartTime}</div>
                             <div><strong>End time:</strong> {session.sessionEndTime}</div>
                             <div><strong>Status:</strong> {session.sessionStatus}</div>
+                            <div><strong>Muscle:</strong> {muscleInfo}</div>
                         </div>
                     </div>
 

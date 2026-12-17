@@ -144,7 +144,7 @@ export default function Workspace({ sessionId }) {
         dispatch(
             biosignalApi.util.updateQueryData('getSessionWorkspace', sessionId, (draft) => {
                 if (draft.session) {
-                    draft.session.status = updatedSession.status;
+                    draft.session.sessionStatus = updatedSession.status;
                     draft.session.updatedAt = updatedSession.updatedAt;
                 }
             })

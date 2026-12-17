@@ -19,7 +19,7 @@ export default function Dashboard() {
     const navigate = useNavigate();
     const dispatch = useDispatch();
     const [query, setQuery] = useState("");
-    const { data: sessions = [], isLoading: loading, error, refetch } = useGetAllSessionsQuery();
+    const { data: sessions = [], isLoading: loading, error, refetch } = useGetAllSessionsQuery(undefined, { refetchOnMountOrArgChange: true });
     const [deleteSession] = useDeleteSessionMutation();
     const filteredSessions = useSessionFilter(sessions, query);
 
