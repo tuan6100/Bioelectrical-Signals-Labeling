@@ -198,5 +198,235 @@ Sweep Data(µV)<3>=1, 2, 3
             rmSync(tempDir, { recursive: true, force: true });
         }
     });
+
+    it('parses double-space Sweep  Data in Trace Data with One ADC unit scaling and exact time steps', () => {
+        const mockNatusText = `
+; Viking v.22.4.1.123 - © 2020 Natus
+[1 - Patient Details]
+Patient ID=260811040
+First Name=Test Patient
+Gender=Female
+
+[1.1.18 - Test Details]
+Test=Needle EMG
+
+[1.1.18.1.2.2 - Store Data]
+Channel Number=1
+One ADC unit (µV)=0.006107
+Averaged Data<4>=300,200,350,100
+Sampling Frequency(kHz)=48.000000
+Subsampled(kHz)=19.200000
+
+[1.1.18.1.2.3 - Sweep  Data]
+Channel Number=1
+
+[1.1.18.1.2.3.1 - Trace Data]
+One ADC unit (µV)=0.305344
+Sweep  Data<3>=6,4,7
+Sampling Frequency(kHz)=48.000000
+Subsampled(kHz)=19.200000
+
+[1.1.18.1.2.3.2 - Trace Data]
+One ADC unit (µV)=0.305344
+Sweep  Data<3>=-10,0,20
+Sampling Frequency(kHz)=48.000000
+Subsampled(kHz)=19.200000
+`;
+        const parsed = native.parseNatusText(mockNatusText, 'trace_double_space.txt');
+        const averaged = parsed.channels.find(c => c.dataType === 'Averaged Data');
+        const trace = parsed.channels.find(c => c.dataType === 'Trace Data');
+
+        expect(averaged, 'Store Data should be extracted as Averaged Data').to.exist;
+        expect(trace, 'Trace Data sections with double-space "Sweep  Data" key must be extracted').to.exist;
+        expect(trace.samples.length, 'Trace Data should combine both 3-sample sweeps into 6 samples').to.equal(6);
+        expect(trace.samples[0], 'V[0] should equal 6 * 0.305344').to.be.closeTo(1.832064, 1e-6);
+        expect(trace.samples[3], 'V[3] should equal -10 * 0.305344').to.be.closeTo(-3.05344, 1e-6);
+        expect(trace.subsampledKhz, 'Trace Data subsampledKhz should be 19.2 kHz').to.equal(19.2);
+        expect(trace.durationMs, 'Trace Data durationMs should equal 6 / 19.2 ms').to.be.closeTo(6 / 19.2, 1e-6);
+
+        const points = native.buildSignalPoints(trace.samples, trace.subsampledKhz * 1000, trace.durationMs);
+        expect(points, 'buildSignalPoints should produce 6 time-value points').to.have.lengthOf(6);
+        expect(points[0].time, 't[0] should be 0 ms').to.equal(0);
+        expect(points[1].time, 't[1] should be round3(1000 / 19200) = 0.052 ms').to.equal(0.052);
+        expect(points[2].time, 't[2] should be round3(2 * 1000 / 19200) = 0.104 ms').to.equal(0.104);
+        expect(points[0].value, 'Signal chart value should negate V[0] for clinical polarity').to.be.closeTo(-1.832064, 1e-6);
+    });
+
+    it('parses comma-decimal (mV)<N> samples without doubling sample count', () => {
+        const mockNatusText = `
+; Viking v.22.4 - © 2020 Natus
+[1 - Patient Details]
+Patient ID=2512171874
+First Name=Locale Test
+Gender=Male
+
+[1.1.25 - Test Details]
+Test=Needle EMG
+
+[1.1.25.1.2.3 - Sweep  Data]
+Channel Number=1
+
+[1.1.25.1.2.3.1 - Trace Data]
+Sweep  Data(mV)<5>=0,02,-0,35,-4,16,-0,00,1,25
+Sampling Frequency(kHz)=48,000000
+Subsampled(kHz)=19,200000
+`;
+        const parsed = native.parseNatusText(mockNatusText, 'comma_decimal_mv.txt');
+        const trace = parsed.channels.find(c => c.dataType === 'Trace Data');
+
+        expect(trace, 'Trace Data with comma-decimal (mV) values should be extracted').to.exist;
+        expect(trace.samples.length, 'Declared <5> comma-decimal samples must parse into exactly 5 samples').to.equal(5);
+        expect(Array.from(trace.samples), 'mV comma-decimal values must convert to µV (* 1000)').to.deep.equal([20, -350, -4160, 0, 1250]);
+    });
+
+    it('reads sample counts equal to Subsampled(kHz) * Sweep Duration(ms)', () => {
+        const subsampledKhz = 19.2;
+        const sweepDurationMs = 100;
+        const expectedPerSweep = Math.round(subsampledKhz * sweepDurationMs); // 1920
+
+        const rawAdcSweep = Array.from({ length: expectedPerSweep }, (_, i) => (i % 200) - 100).join(',');
+        const commaDecimalSweep = Array.from(
+            { length: expectedPerSweep },
+            (_, i) => (((i % 100) - 50) / 100).toFixed(2).replace('.', ',')
+        ).join(',');
+
+        const rawAdcNatus = `
+; Viking v.22.4.1.123 - © 2020 Natus
+[1 - Patient Details]
+Patient ID=TEST-COUNT-1
+First Name=Sample Count Test
+Gender=Female
+
+[1.1.1 - Test Details]
+Test=Needle EMG
+
+[1.1.1.1.1 - Store Data]
+Channel Number=1
+One ADC unit (µV)=0.006107
+Averaged Data<${expectedPerSweep}>=${rawAdcSweep}
+Sampling Frequency(kHz)=48.000000
+Subsampled(kHz)=${subsampledKhz.toFixed(6)}
+Sweep Duration(ms)=${sweepDurationMs}
+
+[1.1.1.1.2 - Sweep  Data]
+Channel Number=1
+
+[1.1.1.1.2.1 - Trace Data]
+One ADC unit (µV)=0.305344
+Sweep  Data<${expectedPerSweep}>=${rawAdcSweep}
+Sampling Frequency(kHz)=48.000000
+Subsampled(kHz)=${subsampledKhz.toFixed(6)}
+Sweep Duration(ms)=${sweepDurationMs}
+
+[1.1.1.1.2.2 - Trace Data]
+One ADC unit (µV)=0.305344
+Sweep  Data<${expectedPerSweep}>=${rawAdcSweep}
+Sampling Frequency(kHz)=48.000000
+Subsampled(kHz)=${subsampledKhz.toFixed(6)}
+Sweep Duration(ms)=${sweepDurationMs}
+`;
+
+        const parsedRaw = native.parseNatusText(rawAdcNatus, 'count_check_raw.txt');
+        const averaged = parsedRaw.channels.find(c => c.dataType === 'Averaged Data');
+        const trace = parsedRaw.channels.find(c => c.dataType === 'Trace Data');
+
+        expect(averaged, 'Averaged Data channel should exist').to.exist;
+        expect(
+            averaged.samples.length,
+            `Averaged Data sample count should equal Subsampled(${averaged.subsampledKhz}) * Sweep Duration(${averaged.durationMs})`
+        ).to.equal(Math.round(averaged.subsampledKhz * averaged.durationMs));
+        expect(
+            averaged.samples.length,
+            `Averaged Data sample count should equal ${expectedPerSweep}`
+        ).to.equal(expectedPerSweep);
+
+        expect(trace, 'Trace Data channel should exist').to.exist;
+        expect(
+            trace.samples.length,
+            `Combined Trace Data sample count should equal Subsampled(${trace.subsampledKhz}) * Total Duration(${trace.durationMs})`
+        ).to.equal(Math.round(trace.subsampledKhz * trace.durationMs));
+        expect(
+            trace.samples.length,
+            `Combined 2-sweep Trace Data sample count should equal 2 * Subsampled * Sweep Duration (${expectedPerSweep * 2})`
+        ).to.equal(expectedPerSweep * 2);
+
+        const commaDecimalNatus = `
+; Viking v.22.4 - © 2020 Natus
+[1 - Patient Details]
+Patient ID=TEST-COUNT-2
+First Name=Comma Decimal Count Test
+Gender=Male
+
+[1.1.1 - Test Details]
+Test=Needle EMG
+
+[1.1.1.1.2 - Sweep  Data]
+Channel Number=1
+
+[1.1.1.1.2.1 - Trace Data]
+Sweep  Data(mV)<${expectedPerSweep}>=${commaDecimalSweep}
+Sampling Frequency(kHz)=48,000000
+Subsampled(kHz)=19,200000
+Sweep Duration(ms)=${sweepDurationMs}
+`;
+        const parsedComma = native.parseNatusText(commaDecimalNatus, 'count_check_comma.txt');
+        const commaTrace = parsedComma.channels.find(c => c.dataType === 'Trace Data');
+
+        expect(commaTrace, 'Comma-decimal Trace Data channel should exist').to.exist;
+        expect(
+            commaTrace.samples.length,
+            `Comma-decimal Trace Data sample count should equal Subsampled(${commaTrace.subsampledKhz}) * Sweep Duration(${sweepDurationMs})`
+        ).to.equal(Math.round(commaTrace.subsampledKhz * sweepDurationMs));
+    });
+
+    it('throws when Trace Data or Store Data sample count does not equal Subsampled * Sweep Duration', () => {
+        const mismatchedTrace = `
+; Viking v.22.4 - © 2020 Natus
+[1 - Patient Details]
+Patient ID=TEST-MISMATCH-1
+First Name=Mismatch Test
+Gender=Female
+
+[1.1.1 - Test Details]
+Test=Needle EMG
+
+[1.1.1.1.2 - Sweep  Data]
+Channel Number=1
+
+[1.1.1.1.2.1 - Trace Data]
+One ADC unit (µV)=0.305344
+Sweep  Data<1920>=1,2,3,4,5
+Sampling Frequency(kHz)=48.000000
+Subsampled(kHz)=19.200000
+Sweep Duration(ms)=100
+`;
+        expect(
+            () => native.parseNatusText(mismatchedTrace, 'mismatch_trace.txt'),
+            'Trace Data with 5 samples when Subsampled(19.2) * Sweep Duration(100) = 1920 must throw'
+        ).to.throw(/Sample count mismatch in Trace Data: read 5 samples, expected 1920/);
+
+        const mismatchedStore = `
+; Viking v.22.4 - © 2020 Natus
+[1 - Patient Details]
+Patient ID=TEST-MISMATCH-2
+First Name=Mismatch Store Test
+Gender=Male
+
+[1.1.1 - Test Details]
+Test=Needle EMG
+
+[1.1.1.1.1 - Store Data]
+Channel Number=1
+One ADC unit (µV)=0.006107
+Averaged Data<1920>=10,20,30
+Sampling Frequency(kHz)=48.000000
+Subsampled(kHz)=19.200000
+Sweep Duration(ms)=100
+`;
+        expect(
+            () => native.parseNatusText(mismatchedStore, 'mismatch_store.txt'),
+            'Store Data with 3 samples when Subsampled(19.2) * Sweep Duration(100) = 1920 must throw'
+        ).to.throw(/Sample count mismatch in Store Data: read 3 samples, expected 1920/);
+    });
 });
 

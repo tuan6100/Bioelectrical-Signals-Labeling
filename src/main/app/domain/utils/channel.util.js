@@ -63,8 +63,15 @@ function deriveScale(matchedKey, dataObj, containerObj) {
     return scale || 1.0
 }
 
-function parseRawSamples(raw, scale = 1.0) {
+function extractDeclaredCount(matchedKey) {
+    if (!matchedKey) return 0
+    const m = String(matchedKey).match(/<(\d+)>/)
+    return m ? parseInt(m[1], 10) : 0
+}
+
+function parseRawSamples(raw, scale = 1.0, matchedKey = null) {
     if (!raw) return []
+    const expectedCount = extractDeclaredCount(matchedKey)
     let arr = []
     if (typeof raw === "string") {
         let trimmed = raw.trim()
@@ -75,10 +82,31 @@ function parseRawSamples(raw, scale = 1.0) {
                 arr = trimmed.split(",").map(v => parseFloat(v))
             }
         } else if (trimmed.includes(",")) {
-            arr = trimmed
-                .split(",")
-                .map(v => parseFloat(v.trim()))
-                .filter(v => !isNaN(v))
+            const tokens = trimmed.split(",").map(v => v.trim()).filter(v => v.length > 0)
+            if (expectedCount > 0 && tokens.length > expectedCount) {
+                let idx = 0
+                while (idx < tokens.length) {
+                    const remainingTokens = tokens.length - idx
+                    const remainingExpected = Math.max(0, expectedCount - arr.length)
+                    if (
+                        remainingTokens > remainingExpected &&
+                        idx + 1 < tokens.length &&
+                        !tokens[idx].includes(".") &&
+                        /^\d+$/.test(tokens[idx + 1]) &&
+                        /^[+-]?\d+$/.test(tokens[idx])
+                    ) {
+                        const num = parseFloat(`${tokens[idx]}.${tokens[idx + 1]}`)
+                        if (!isNaN(num)) arr.push(num === 0 ? 0 : num)
+                        idx += 2
+                    } else {
+                        const num = parseFloat(tokens[idx])
+                        if (!isNaN(num)) arr.push(num === 0 ? 0 : num)
+                        idx += 1
+                    }
+                }
+            } else {
+                arr = tokens.map(v => parseFloat(v)).filter(v => !isNaN(v))
+            }
         } else {
             const single = parseFloat(trimmed)
             if (!isNaN(single)) arr = [single]
@@ -87,6 +115,17 @@ function parseRawSamples(raw, scale = 1.0) {
         arr = raw.map(v => parseFloat(v))
     }
     return arr.map(v => Number((v * scale).toFixed(8)))
+}
+
+function assertSampleCountMatchesDuration(sectionName, sampleCount, subsampledKhz, sweepDurationMs) {
+    if (!(subsampledKhz > 0) || !(sweepDurationMs > 0)) return
+    const expectedCount = Math.round(subsampledKhz * sweepDurationMs)
+    if (expectedCount > 0 && sampleCount !== expectedCount) {
+        throw new Error(
+            `Sample count mismatch in ${sectionName}: read ${sampleCount} samples, expected ${expectedCount} ` +
+            `(Subsampled=${subsampledKhz} kHz * Sweep Duration=${sweepDurationMs} ms)`
+        )
+    }
 }
 
 export function extractChannelsFromJson(jsonData, sessionId) {
@@ -108,7 +147,7 @@ export function extractChannelsFromJson(jsonData, sessionId) {
                 const found = findDataKey(data, "LongTrace Data") || findDataKey(data, "Sweep Data")
                 if (found && found.value) {
                     const scale = deriveScale(found?.key || null, data, value)
-                    const samples = parseRawSamples(found?.value, scale)
+                    const samples = parseRawSamples(found?.value, scale, found?.key || null)
                     if (samples.length > 0) {
                         const subKhz = toNumber(data["Subsampled(kHz)"]) ?? toNumber(data["Sampling Frequency(kHz)"]) ?? null
                         const durationMs = subKhz ? (samples.length / subKhz) : (toNumber(data["Sweep Duration(ms)"]) ?? null)
@@ -129,13 +168,17 @@ export function extractChannelsFromJson(jsonData, sessionId) {
                 const found = findDataKey(data, "Sweep Data")
                 if (found && found.value) {
                     const scale = deriveScale(found?.key || null, data, value)
-                    const samples = parseRawSamples(found?.value, scale)
+                    const samples = parseRawSamples(found?.value, scale, found?.key || null)
+                    const samplingFrequency = toNumber(data["Sampling Frequency(kHz)"]) ?? null
+                    const subsampled = toNumber(data["Subsampled(kHz)"]) ?? samplingFrequency
+                    const duration = toNumber(data["Sweep Duration(ms)"]) ?? null
+                    assertSampleCountMatchesDuration("Trace Data", samples.length, subsampled, duration)
                     traceSweeps.push({
                         channelNumber,
                         samples,
-                        samplingFrequency: toNumber(data["Sampling Frequency(kHz)"]) ?? null,
-                        subsampled: toNumber(data["Subsampled(kHz)"]) ?? null,
-                        duration: toNumber(data["Sweep Duration(ms)"]) ?? null,
+                        samplingFrequency,
+                        subsampled,
+                        duration,
                     })
                 }
             } else if ("Store Data" in value) {
@@ -145,16 +188,20 @@ export function extractChannelsFromJson(jsonData, sessionId) {
                 const found = findDataKey(data, "Averaged Data")
                 if (found && found.value) {
                     const scale = deriveScale(found?.key || null, data, value)
-                    const samples = parseRawSamples(found?.value, scale)
+                    const samples = parseRawSamples(found?.value, scale, found?.key || null)
+                    const samplingFrequency = toNumber(data["Sampling Frequency(kHz)"]) ?? null
+                    const subsampled = toNumber(data["Subsampled(kHz)"]) ?? samplingFrequency
+                    const duration = toNumber(data["Sweep Duration(ms)"]) ?? null
+                    assertSampleCountMatchesDuration("Store Data", samples.length, subsampled, duration)
                     const ch = new Channel(
                         null,
                         sessionId,
                         channelNumber,
                         "Averaged Data",
                         JSON.stringify(samples),
-                        parseFloat(data["Sampling Frequency(kHz)"]) || null,
-                        parseFloat(data["Subsampled(kHz)"]) || null,
-                        parseFloat(data["Sweep Duration(ms)"]) || null,
+                        samplingFrequency,
+                        subsampled,
+                        duration,
                         null,
                     );
                     channels.push(ch);

@@ -17,7 +17,8 @@
       "msvs_settings": {
         "VCCLCompilerTool": {
           "ExceptionHandling": 1,
-          "AdditionalOptions": [ "/std:c++20" ]
+          "Optimization": 3,
+          "AdditionalOptions": [ "/std:c++20", "/utf-8" ]
         }
       }
     }

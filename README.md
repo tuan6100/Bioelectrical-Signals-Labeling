@@ -37,7 +37,7 @@ Below are guidelines for developers interested in contributing to the developmen
 ### Prerequisites
 * [Node.js](https://nodejs.org/en/download/current): Require minimum version 22
 * [npm](https://docs.npmjs.com/cli/v11/configuring-npm/install): Any version (I had previously used pnpm but encountered an issue with an unknown cause during deployment.) 
-* This application requires certain native dependencies that must be compiled for your operating system (such as [better-sqlite3](https://github.com/WiseLibs/better-sqlite3)).
+* This application requires certain native codes that must be compiled for your operating system (such as [better-sqlite3](https://github.com/WiseLibs/better-sqlite3)).
 If you are using Windows and encounter errors during the build process, go to the Start menu and search for "Install Additional Tools for Node.js" to install the necessary build tools.
 Please see more information at [the official website](https://www.electronjs.org/docs/latest/tutorial/using-native-node-modules).
 

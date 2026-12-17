@@ -6,6 +6,7 @@
 #include <sstream>
 #include <regex>
 #include <algorithm>
+#include <cmath>
 #include <map>
 #include <stdexcept>
 
@@ -20,11 +21,51 @@ std::string NatusParser::toLower(std::string_view s) {
     return res;
 }
 
+std::string NatusParser::normalizeKey(std::string_view s) {
+    std::string res;
+    res.reserve(s.size());
+    bool inSpace = true;
+    for (char c : s) {
+        unsigned char uc = static_cast<unsigned char>(c);
+        if (std::isspace(uc)) {
+            if (!inSpace) {
+                res.push_back(' ');
+                inSpace = true;
+            }
+        } else {
+            res.push_back(static_cast<char>(std::tolower(uc)));
+            inSpace = false;
+        }
+    }
+    if (!res.empty() && res.back() == ' ') {
+        res.pop_back();
+    }
+    return res;
+}
+
+size_t NatusParser::extractDeclaredCount(std::string_view key) {
+    size_t lt = key.rfind('<');
+    if (lt == std::string_view::npos) return 0;
+    size_t gt = key.find('>', lt + 1);
+    if (gt == std::string_view::npos || gt <= lt + 1) return 0;
+    size_t count = 0;
+    for (size_t i = lt + 1; i < gt; ++i) {
+        unsigned char uc = static_cast<unsigned char>(key[i]);
+        if (!std::isdigit(uc)) return 0;
+        count = count * 10 + static_cast<size_t>(uc - '0');
+    }
+    return count;
+}
+
 std::string NatusParser::trim(std::string_view s) {
     size_t start = 0;
-    while (start < s.size() && std::isspace(static_cast<unsigned char>(s[start]))) ++start;
+    while (start < s.size() && std::isspace(static_cast<unsigned char>(s[start]))) {
+        ++start;
+    }
     size_t end = s.size();
-    while (end > start && std::isspace(static_cast<unsigned char>(s[end - 1]))) --end;
+    while (end > start && std::isspace(static_cast<unsigned char>(s[end - 1]))) {
+        --end;
+    }
     return std::string(s.substr(start, end - start));
 }
 
@@ -116,11 +157,11 @@ std::string NatusParser::readUtf16leFile(const std::string& filePath) {
 
 double NatusParser::getUnitScale(const std::unordered_map<std::string, std::string>& obj) {
     for (const auto& [k, v] : obj) {
-        std::string kLower = toLower(k);
-        if (kLower.find("adc unit") != std::string::npos) {
+        std::string kNorm = normalizeKey(k);
+        if (kNorm.find("adc unit") != std::string::npos) {
             double val = 1.0;
             if (FastNumberParser::parseDouble(v, val)) {
-                if (kLower.find("mv") != std::string::npos) {
+                if (kNorm.find("mv") != std::string::npos) {
                     return val * 1000.0;
                 }
                 return val;
@@ -133,17 +174,34 @@ double NatusParser::getUnitScale(const std::unordered_map<std::string, std::stri
 double NatusParser::deriveScale(std::string_view matchedKey,
                                 const std::unordered_map<std::string, std::string>& dataObj,
                                 const std::unordered_map<std::string, std::string>& containerObj) {
-    std::string keyLower = toLower(matchedKey);
-    if (keyLower.find("(µv)") != std::string::npos || keyLower.find("(uv)") != std::string::npos) {
+    std::string keyNorm = normalizeKey(matchedKey);
+    if (keyNorm.find("(\xc2\xb5v)") != std::string::npos ||
+        keyNorm.find("(\xce\xbcv)") != std::string::npos ||
+        keyNorm.find("(uv)") != std::string::npos) {
         return 1.0;
     }
-    if (keyLower.find("(mv)") != std::string::npos) {
+    if (keyNorm.find("(mv)") != std::string::npos) {
         return 1000.0;
     }
     double scale = getUnitScale(dataObj);
     if (scale != 1.0) return scale;
     scale = getUnitScale(containerObj);
     return scale;
+}
+
+void NatusParser::assertSampleCountMatchesDuration(std::string_view sectionName,
+                                                   size_t sampleCount,
+                                                   double subsampledKhz,
+                                                   double sweepDurationMs) {
+    if (subsampledKhz <= 0.0 || sweepDurationMs <= 0.0) return;
+    size_t expectedCount = static_cast<size_t>(std::llround(subsampledKhz * sweepDurationMs));
+    if (expectedCount > 0 && sampleCount != expectedCount) {
+        std::ostringstream oss;
+        oss << "Sample count mismatch in " << sectionName
+            << ": read " << sampleCount << " samples, expected " << expectedCount
+            << " (Subsampled=" << subsampledKhz << " kHz * Sweep Duration=" << sweepDurationMs << " ms)";
+        throw std::runtime_error(oss.str());
+    }
 }
 
 NatusParseResult NatusParser::parseFile(const std::string& filePath) {
@@ -272,15 +330,19 @@ NatusParseResult NatusParser::parseText(std::string text, const std::string& fil
     int lastChannelNumber = 1;
 
     static const std::unordered_map<std::string, std::string> emptyKvs;
-    auto findValue = [](const std::unordered_map<std::string, std::string>& map,
-                        const std::string& key) -> const std::string* {
-        auto it = map.find(key);
-        return it != map.end() ? &it->second : nullptr;
+    auto findValueByNormKey = [](const std::unordered_map<std::string, std::string>& map,
+                                 const char* targetNorm) -> const std::string* {
+        for (const auto& [k, v] : map) {
+            if (normalizeKey(k) == targetNorm) {
+                return &v;
+            }
+        }
+        return nullptr;
     };
 
     for (size_t sIdx = 0; sIdx < sections.size(); ++sIdx) {
         const auto& sec = sections[sIdx];
-        std::string nameLower = toLower(sec.name);
+        std::string nameNorm = normalizeKey(sec.name);
 
         const std::unordered_map<std::string, std::string>* parentKvsPtr = &emptyKvs;
         size_t lastDot = sec.path.rfind('.');
@@ -296,10 +358,8 @@ NatusParseResult NatusParser::parseText(std::string text, const std::string& fil
         const auto& parentKvs = *parentKvsPtr;
 
         int channelNumber = lastChannelNumber;
-        const std::string* chStr = findValue(sec.kvs, "Channel number");
-        if (!chStr) chStr = findValue(sec.kvs, "Channel Number");
-        if (!chStr) chStr = findValue(parentKvs, "Channel number");
-        if (!chStr) chStr = findValue(parentKvs, "Channel Number");
+        const std::string* chStr = findValueByNormKey(sec.kvs, "channel number");
+        if (!chStr) chStr = findValueByNormKey(parentKvs, "channel number");
 
         if (chStr != nullptr) {
             double chVal = 0.0;
@@ -309,12 +369,12 @@ NatusParseResult NatusParser::parseText(std::string text, const std::string& fil
             }
         }
 
-        if (nameLower.find("longtrace data") != std::string::npos || sec.kvs.count("LongTrace Data")) {
+        if (nameNorm.find("longtrace data") != std::string::npos || sec.kvs.count("LongTrace Data")) {
             std::string sampleKey;
             std::string sampleVal;
             for (const auto& [k, v] : sec.kvs) {
-                std::string kl = toLower(k);
-                if (kl.find("longtrace data") != std::string::npos || kl.find("sweep data") != std::string::npos) {
+                std::string kn = normalizeKey(k);
+                if (kn.find("longtrace data") != std::string::npos || kn.find("sweep data") != std::string::npos) {
                     sampleKey = k;
                     sampleVal = v;
                     break;
@@ -323,31 +383,32 @@ NatusParseResult NatusParser::parseText(std::string text, const std::string& fil
 
             if (!sampleVal.empty()) {
                 double scale = deriveScale(sampleKey, sec.kvs, parentKvs);
-                std::vector<double> samples = FastNumberParser::parseSamples(sampleVal, scale);
+                size_t expectedCount = extractDeclaredCount(sampleKey);
+                std::vector<double> samples = FastNumberParser::parseSamples(sampleVal, scale, expectedCount);
                 if (!samples.empty()) {
                     double subKhz = 0.0;
                     double freqKhz = 0.0;
                     double durMs = 0.0;
 
                     for (const auto& [k, v] : sec.kvs) {
-                        std::string kl = toLower(k);
-                        if (kl.find("subsampled(khz)") != std::string::npos) FastNumberParser::parseDouble(v, subKhz);
-                        if (kl.find("sampling frequency(khz)") != std::string::npos) FastNumberParser::parseDouble(v, freqKhz);
-                        if (kl.find("sweep duration(ms)") != std::string::npos) FastNumberParser::parseDouble(v, durMs);
+                        std::string kn = normalizeKey(k);
+                        if (kn.find("subsampled(khz)") != std::string::npos) FastNumberParser::parseDouble(v, subKhz);
+                        if (kn.find("sampling frequency(khz)") != std::string::npos) FastNumberParser::parseDouble(v, freqKhz);
+                        if (kn.find("sweep duration(ms)") != std::string::npos) FastNumberParser::parseDouble(v, durMs);
                     }
                     if (subKhz <= 0.0) subKhz = freqKhz > 0.0 ? freqKhz : 19.2;
                     if (freqKhz <= 0.0) freqKhz = subKhz;
-                    if (durMs <= 0.0 && subKhz > 0.0) durMs = samples.size() / subKhz;
+                    if (durMs <= 0.0 && subKhz > 0.0) durMs = static_cast<double>(samples.size()) / subKhz;
 
                     longTraceSweeps.push_back(RawSweep{channelNumber, std::move(samples), freqKhz, subKhz, durMs});
                 }
             }
-        } else if (nameLower.find("trace data") != std::string::npos || sec.kvs.count("Trace Data")) {
+        } else if (nameNorm.find("trace data") != std::string::npos || sec.kvs.count("Trace Data")) {
             std::string sampleKey;
             std::string sampleVal;
             for (const auto& [k, v] : sec.kvs) {
-                std::string kl = toLower(k);
-                if (kl.find("sweep data") != std::string::npos) {
+                std::string kn = normalizeKey(k);
+                if (kn.find("sweep data") != std::string::npos) {
                     sampleKey = k;
                     sampleVal = v;
                     break;
@@ -355,30 +416,32 @@ NatusParseResult NatusParser::parseText(std::string text, const std::string& fil
             }
             if (!sampleVal.empty()) {
                 double scale = deriveScale(sampleKey, sec.kvs, parentKvs);
-                std::vector<double> samples = FastNumberParser::parseSamples(sampleVal, scale);
+                size_t expectedCount = extractDeclaredCount(sampleKey);
+                std::vector<double> samples = FastNumberParser::parseSamples(sampleVal, scale, expectedCount);
                 if (!samples.empty()) {
                     double subKhz = 0.0;
                     double freqKhz = 0.0;
                     double durMs = 0.0;
                     for (const auto& [k, v] : sec.kvs) {
-                        std::string kl = toLower(k);
-                        if (kl.find("subsampled(khz)") != std::string::npos) FastNumberParser::parseDouble(v, subKhz);
-                        if (kl.find("sampling frequency(khz)") != std::string::npos) FastNumberParser::parseDouble(v, freqKhz);
-                        if (kl.find("sweep duration(ms)") != std::string::npos) FastNumberParser::parseDouble(v, durMs);
+                        std::string kn = normalizeKey(k);
+                        if (kn.find("subsampled(khz)") != std::string::npos) FastNumberParser::parseDouble(v, subKhz);
+                        if (kn.find("sampling frequency(khz)") != std::string::npos) FastNumberParser::parseDouble(v, freqKhz);
+                        if (kn.find("sweep duration(ms)") != std::string::npos) FastNumberParser::parseDouble(v, durMs);
                     }
                     if (subKhz <= 0.0) subKhz = freqKhz > 0.0 ? freqKhz : 19.2;
                     if (freqKhz <= 0.0) freqKhz = subKhz;
-                    if (durMs <= 0.0 && subKhz > 0.0) durMs = samples.size() / subKhz;
+                    assertSampleCountMatchesDuration(sec.name, samples.size(), subKhz, durMs);
+                    if (durMs <= 0.0 && subKhz > 0.0) durMs = static_cast<double>(samples.size()) / subKhz;
 
                     traceSweeps.push_back(RawSweep{channelNumber, std::move(samples), freqKhz, subKhz, durMs});
                 }
             }
-        } else if (nameLower.find("store data") != std::string::npos || sec.kvs.count("Store Data")) {
+        } else if (nameNorm.find("store data") != std::string::npos || sec.kvs.count("Store Data")) {
             std::string sampleKey;
             std::string sampleVal;
             for (const auto& [k, v] : sec.kvs) {
-                std::string kl = toLower(k);
-                if (kl.find("averaged data") != std::string::npos) {
+                std::string kn = normalizeKey(k);
+                if (kn.find("averaged data") != std::string::npos) {
                     sampleKey = k;
                     sampleVal = v;
                     break;
@@ -386,17 +449,23 @@ NatusParseResult NatusParser::parseText(std::string text, const std::string& fil
             }
             if (!sampleVal.empty()) {
                 double scale = deriveScale(sampleKey, sec.kvs, parentKvs);
-                std::vector<double> samples = FastNumberParser::parseSamples(sampleVal, scale);
+                size_t expectedCount = extractDeclaredCount(sampleKey);
+                std::vector<double> samples = FastNumberParser::parseSamples(sampleVal, scale, expectedCount);
                 if (!samples.empty()) {
                     double subKhz = 0.0;
                     double freqKhz = 0.0;
                     double durMs = 0.0;
                     for (const auto& [k, v] : sec.kvs) {
-                        std::string kl = toLower(k);
-                        if (kl.find("subsampled(khz)") != std::string::npos) FastNumberParser::parseDouble(v, subKhz);
-                        if (kl.find("sampling frequency(khz)") != std::string::npos) FastNumberParser::parseDouble(v, freqKhz);
-                        if (kl.find("sweep duration(ms)") != std::string::npos) FastNumberParser::parseDouble(v, durMs);
+                        std::string kn = normalizeKey(k);
+                        if (kn.find("subsampled(khz)") != std::string::npos) FastNumberParser::parseDouble(v, subKhz);
+                        if (kn.find("sampling frequency(khz)") != std::string::npos) FastNumberParser::parseDouble(v, freqKhz);
+                        if (kn.find("sweep duration(ms)") != std::string::npos) FastNumberParser::parseDouble(v, durMs);
                     }
+                    if (subKhz <= 0.0 && freqKhz > 0.0) subKhz = freqKhz;
+                    if (freqKhz <= 0.0 && subKhz > 0.0) freqKhz = subKhz;
+                    assertSampleCountMatchesDuration(sec.name, samples.size(), subKhz, durMs);
+                    if (durMs <= 0.0 && subKhz > 0.0) durMs = static_cast<double>(samples.size()) / subKhz;
+
                     ChannelData ch;
                     ch.channelNumber = channelNumber;
                     ch.dataType = "Averaged Data";

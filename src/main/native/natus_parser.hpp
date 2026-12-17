@@ -23,11 +23,17 @@ public:
 
 private:
     static std::string toLower(std::string_view s);
+    static std::string normalizeKey(std::string_view s);
+    static size_t extractDeclaredCount(std::string_view key);
     static std::string trim(std::string_view s);
     static double deriveScale(std::string_view matchedKey,
                               const std::unordered_map<std::string, std::string>& dataObj,
                               const std::unordered_map<std::string, std::string>& containerObj);
     static double getUnitScale(const std::unordered_map<std::string, std::string>& obj);
+    static void assertSampleCountMatchesDuration(std::string_view sectionName,
+                                                 size_t sampleCount,
+                                                 double subsampledKhz,
+                                                 double sweepDurationMs);
 };
 
 } // namespace biosignal

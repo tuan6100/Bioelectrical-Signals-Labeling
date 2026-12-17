@@ -30,9 +30,10 @@ export function getChannelSignal(channelId) {
     const first = rows[0]
     const raw = first.raw_samples_uv
 
-    const freqKHz = first.subsampled_khz ?? first.sampling_frequency_khz
+    const freqKHz = (first.subsampled_khz > 0 ? first.subsampled_khz : null)
+        ?? (first.sampling_frequency_khz > 0 ? first.sampling_frequency_khz : null)
     let freqHz = (freqKHz ?? 0) * 1000
-    let durationMs = first.duration_ms
+    let durationMs = first.duration_ms > 0 ? first.duration_ms : null
 
     let timeSeries = []
     if (isNativeAvailable && typeof raw === 'string') {
@@ -79,6 +80,12 @@ export function getChannelSignal(channelId) {
         }))
         const end = performance.now();
         console.debug(`Time taken to execute NodeJS timeSeries calculation is ${end - start}ms.`)
+    }
+    if ((!freqHz || freqHz <= 0) && durationMs && timeSeries.length > 1) {
+        freqHz = 1000 / (durationMs / timeSeries.length)
+    }
+    if (!durationMs && freqHz && timeSeries.length > 0) {
+        durationMs = (timeSeries.length / freqHz) * 1000
     }
     const seen = new Set()
     let annotations = rows.reduce((acc, r) => {
