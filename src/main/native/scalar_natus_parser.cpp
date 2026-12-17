@@ -1,4 +1,4 @@
-#include "natus_parser.hpp"
+#include "scalar_natus_parser.hpp"
 #include "fast_number_parser.hpp"
 #include "crc32.hpp"
 #include <filesystem>
@@ -6,13 +6,16 @@
 #include <sstream>
 #include <regex>
 #include <algorithm>
+#include <atomic>
+#include <charconv>
 #include <cmath>
 #include <map>
 #include <stdexcept>
+#include <thread>
 
 namespace biosignal {
 
-std::string NatusParser::toLower(std::string_view s) {
+std::string ScalarNatusParser::toLower(std::string_view s) {
     std::string res;
     res.reserve(s.size());
     for (char c : s) {
@@ -21,7 +24,7 @@ std::string NatusParser::toLower(std::string_view s) {
     return res;
 }
 
-std::string NatusParser::normalizeKey(std::string_view s) {
+std::string ScalarNatusParser::normalizeKey(std::string_view s) {
     std::string res;
     res.reserve(s.size());
     bool inSpace = true;
@@ -43,7 +46,7 @@ std::string NatusParser::normalizeKey(std::string_view s) {
     return res;
 }
 
-size_t NatusParser::extractDeclaredCount(std::string_view key) {
+size_t ScalarNatusParser::extractDeclaredCount(std::string_view key) {
     size_t lt = key.rfind('<');
     if (lt == std::string_view::npos) return 0;
     size_t gt = key.find('>', lt + 1);
@@ -57,7 +60,7 @@ size_t NatusParser::extractDeclaredCount(std::string_view key) {
     return count;
 }
 
-std::string NatusParser::trim(std::string_view s) {
+std::string ScalarNatusParser::trim(std::string_view s) {
     size_t start = 0;
     while (start < s.size() && std::isspace(static_cast<unsigned char>(s[start]))) {
         ++start;
@@ -69,16 +72,16 @@ std::string NatusParser::trim(std::string_view s) {
     return std::string(s.substr(start, end - start));
 }
 
-bool NatusParser::isNatusSignature(const std::string& text) {
+bool ScalarNatusParser::isNatusSignature(std::string_view text) const noexcept {
     if (text.empty()) return false;
     size_t count = 0;
     size_t pos = 0;
     while (pos < text.size() && count < 5) {
         size_t nextPos = text.find('\n', pos);
-        if (nextPos == std::string::npos) {
+        if (nextPos == std::string_view::npos) {
             nextPos = text.size();
         }
-        std::string line = text.substr(pos, nextPos - pos);
+        std::string_view line = text.substr(pos, nextPos - pos);
         std::string lowerLine = toLower(line);
         if (lowerLine.find("viking v.") != std::string::npos && lowerLine.find("natus") != std::string::npos) {
             return true;
@@ -89,7 +92,7 @@ bool NatusParser::isNatusSignature(const std::string& text) {
     return false;
 }
 
-std::string NatusParser::readUtf16leFile(const std::string& filePath) {
+std::string ScalarNatusParser::readUtf16leFile(const std::string& filePath) const {
     std::u8string utf8Path;
     utf8Path.reserve(filePath.size());
     for (unsigned char c : filePath) {
@@ -155,7 +158,7 @@ std::string NatusParser::readUtf16leFile(const std::string& filePath) {
     return utf8;
 }
 
-double NatusParser::getUnitScale(const std::unordered_map<std::string, std::string>& obj) {
+double ScalarNatusParser::getUnitScale(const std::unordered_map<std::string, std::string>& obj) {
     for (const auto& [k, v] : obj) {
         std::string kNorm = normalizeKey(k);
         if (kNorm.find("adc unit") != std::string::npos) {
@@ -171,7 +174,7 @@ double NatusParser::getUnitScale(const std::unordered_map<std::string, std::stri
     return 1.0;
 }
 
-double NatusParser::deriveScale(std::string_view matchedKey,
+double ScalarNatusParser::deriveScale(std::string_view matchedKey,
                                 const std::unordered_map<std::string, std::string>& dataObj,
                                 const std::unordered_map<std::string, std::string>& containerObj) {
     std::string keyNorm = normalizeKey(matchedKey);
@@ -189,7 +192,7 @@ double NatusParser::deriveScale(std::string_view matchedKey,
     return scale;
 }
 
-void NatusParser::assertSampleCountMatchesDuration(std::string_view sectionName,
+void ScalarNatusParser::assertSampleCountMatchesDuration(std::string_view sectionName,
                                                    size_t sampleCount,
                                                    double subsampledKhz,
                                                    double sweepDurationMs) {
@@ -204,9 +207,28 @@ void NatusParser::assertSampleCountMatchesDuration(std::string_view sectionName,
     }
 }
 
-NatusParseResult NatusParser::parseFile(const std::string& filePath) {
+NatusParseResult ScalarNatusParser::parseFile(const std::string& filePath, bool preformatJson) const {
     std::string text = readUtf16leFile(filePath);
-    return parseText(std::move(text), filePath);
+    return parseText(std::move(text), filePath, preformatJson);
+}
+
+std::string ScalarNatusParser::formatSamplesJson(const std::vector<double>& samples) {
+    std::string jsonStr;
+    jsonStr.reserve(samples.size() * 12 + 2);
+    jsonStr.push_back('[');
+    char numBuf[32];
+    for (size_t s = 0; s < samples.size(); ++s) {
+        if (s > 0) jsonStr.push_back(',');
+        double val = std::isfinite(samples[s]) ? samples[s] : 0.0;
+        auto [ptr, ec] = std::to_chars(numBuf, numBuf + sizeof(numBuf), val);
+        if (ec == std::errc()) {
+            jsonStr.append(numBuf, static_cast<size_t>(ptr - numBuf));
+        } else {
+            jsonStr.push_back('0');
+        }
+    }
+    jsonStr.push_back(']');
+    return jsonStr;
 }
 
 struct RawSweep {
@@ -217,7 +239,7 @@ struct RawSweep {
     double durationMs = 0.0;
 };
 
-NatusParseResult NatusParser::parseText(std::string text, const std::string& fileName) {
+NatusParseResult ScalarNatusParser::parseText(std::string text, const std::string& fileName, bool preformatJson) const {
     NatusParseResult result;
     if (text.empty()) return result;
 
@@ -531,7 +553,55 @@ NatusParseResult NatusParser::parseText(std::string text, const std::string& fil
         }
     }
 
+    if (preformatJson) {
+        for (auto& ch : result.channels) {
+            ch.rawSamplesJson = formatSamplesJson(ch.samples);
+        }
+    }
+
     return result;
+}
+
+std::vector<BatchParseItem> ScalarNatusParser::parseFilesParallel(const std::vector<std::string>& filePaths,
+                                                            size_t maxThreads,
+                                                            bool preformatJson) const {
+    const size_t total = filePaths.size();
+    std::vector<BatchParseItem> results(total);
+    if (total == 0) return results;
+
+    size_t hw = std::thread::hardware_concurrency();
+    if (hw == 0) hw = 4;
+    size_t workerCount = (maxThreads > 0) ? std::min(maxThreads, total) : std::min(hw, total);
+    workerCount = std::max<size_t>(1, workerCount);
+
+    std::atomic<size_t> nextIndex{0};
+    std::vector<std::thread> workers;
+    workers.reserve(workerCount);
+
+    for (size_t t = 0; t < workerCount; ++t) {
+        workers.emplace_back([&]() {
+            while (true) {
+                size_t idx = nextIndex.fetch_add(1, std::memory_order_relaxed);
+                if (idx >= total) break;
+                results[idx].filePath = filePaths[idx];
+                try {
+                    results[idx].result = parseFile(filePaths[idx], preformatJson);
+                    results[idx].ok = true;
+                } catch (const std::exception& e) {
+                    results[idx].ok = false;
+                    results[idx].error = e.what();
+                } catch (...) {
+                    results[idx].ok = false;
+                    results[idx].error = "Unknown native error";
+                }
+            }
+        });
+    }
+
+    for (auto& w : workers) {
+        if (w.joinable()) w.join();
+    }
+    return results;
 }
 
 } // namespace biosignal

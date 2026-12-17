@@ -8,6 +8,7 @@ struct ChannelData {
     int channelNumber = 1;
     std::string dataType;
     std::vector<double> samples;
+    std::string rawSamplesJson;
     double samplingFrequencyKhz = 0.0;
     double subsampledKhz = 0.0;
     double durationMs = 0.0;
@@ -27,6 +28,13 @@ struct NatusParseResult {
     std::string contentHash;
     NatusMetadata metadata;
     std::vector<ChannelData> channels;
+};
+
+struct BatchParseItem {
+    std::string filePath;
+    bool ok = false;
+    std::string error;
+    NatusParseResult result;
 };
 
 struct SignalPoint {

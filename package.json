@@ -15,15 +15,16 @@
   "scripts": {
     "dev:app": "concurrently -k \"npm:dev:web\" \"cross-env NODE_ENV=dev electron .\"",
     "dev:web": "vite --host",
-    "build:native": "node-gyp rebuild && node scripts/copy-native.mjs",
-    "test": "mocha --recusive src/test/**/*.test.js",
+    "build:native": "node-gyp rebuild && node scripts/copy-native.js",
     "build:win": "npm run build:native && npm run build:web && cross-env NODE_ENV=production electron-builder --win --x64",
     "build:mac": "npm run build:native && npm run build:web && electron-builder --mac",
     "build:linux": "npm run build:native && npm run build:web && electron-builder --linux",
     "build:web": "vite build",
     "publish:app": "npm run build:native && npm run build:web && cross-env NODE_ENV=production electron-builder --publish always",
     "postinstall": "electron-builder install-app-deps",
-    "lint": "echo \"No linting configured\""
+    "lint": "echo \"No linting configured\"",
+    "test": "mocha --recusive src/test/**/*.test.js",
+    "bench": "node scripts/benchmark-parsers.js --dir"
   },
   "keywords": [
     "electron",

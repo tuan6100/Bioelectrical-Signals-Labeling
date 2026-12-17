@@ -428,5 +428,79 @@ Sweep Duration(ms)=100
             'Store Data with 3 samples when Subsampled(19.2) * Sweep Duration(100) = 1920 must throw'
         ).to.throw(/Sample count mismatch in Store Data: read 3 samples, expected 1920/);
     });
+
+    it('SIMD extension matches original parser output and supports async multithreaded batch import', async function () {
+        this.timeout(15000);
+        expect(native.calculateCRC32Simd('hello world'), 'SIMD Slicing-by-8 CRC32 must match standard CRC32')
+            .to.equal(native.calculateCRC32('hello world'));
+
+        const subsampledKhz = 19.2;
+        const sweepDurationMs = 100;
+        const expectedPerSweep = Math.round(subsampledKhz * sweepDurationMs);
+        const rawSweep = Array.from({ length: expectedPerSweep }, (_, i) => (i % 100) - 50).join(',');
+        const commaSweep = Array.from(
+            { length: expectedPerSweep },
+            (_, i) => (((i % 80) - 40) / 100).toFixed(2).replace('.', ',')
+        ).join(',');
+
+        const tempDir = join(tmpdir(), `biosignal_simd_batch_${Date.now()}_Xử_lý`);
+        mkdirSync(tempDir, { recursive: true });
+        try {
+            const files = [];
+            for (let i = 0; i < 6; i++) {
+                const useComma = i % 2 === 1;
+                const content = `; Viking v.22.4 - © 2020 Natus
+[1 - Patient Details]
+Patient ID=SIMD-${i}
+First Name=Simd User ${i}
+Gender=${i % 2 === 0 ? 'Male' : 'Female'}
+
+[1.1.1 - Test Details]
+Test=Needle EMG
+
+[1.1.1.1.2 - Sweep  Data]
+Channel Number=1
+
+[1.1.1.1.2.1 - Trace Data]
+${useComma ? `Sweep  Data(mV)<${expectedPerSweep}>=${commaSweep}` : `One ADC unit (µV)=0.305344\nSweep  Data<${expectedPerSweep}>=${rawSweep}`}
+Sampling Frequency(kHz)=${useComma ? '48,000000' : '48.000000'}
+Subsampled(kHz)=${useComma ? '19,200000' : '19.200000'}
+Sweep Duration(ms)=${sweepDurationMs}
+
+[1.1.1.1.5.1.1 - LivePlay Data]
+Channel Number=1
+LivePlay Data<480>=1,2,3,4,5,6
+`;
+                const fp = join(tempDir, `simd_test_${i}.txt`);
+                writeFileSync(fp, Buffer.concat([Buffer.from([0xFF, 0xFE]), Buffer.from(content, 'utf16le')]));
+                files.push(fp);
+            }
+
+            const batchResults = await native.parseNatusFilesBatchSimdAsync(files, 0, true);
+            expect(batchResults, 'Batch SIMD parse should return one entry per file').to.have.lengthOf(files.length);
+
+            for (let i = 0; i < files.length; i++) {
+                const orig = native.parseNatusFile(files[i]);
+                const simdSingle = native.parseNatusFileSimd(files[i], true);
+                const simdBatch = batchResults[i];
+
+                expect(simdBatch.ok, `Batch item ${i} should succeed: ${simdBatch.error}`).to.be.true;
+                expect(simdSingle.contentHash, `File ${i}: SIMD CRC32 hash must match original`).to.equal(orig.contentHash);
+                expect(simdBatch.result.contentHash, `File ${i}: batch SIMD hash must match original`).to.equal(orig.contentHash);
+                expect(simdSingle.metadata, `File ${i}: SIMD metadata must match original`).to.deep.equal(orig.metadata);
+                expect(simdSingle.channels.length, `File ${i}: SIMD channel count must match original`).to.equal(orig.channels.length);
+                expect(
+                    Array.from(simdSingle.channels[0].samples),
+                    `File ${i}: SIMD samples must match original exactly`
+                ).to.deep.equal(Array.from(orig.channels[0].samples));
+                expect(
+                    simdBatch.result.channels[0].rawSamplesJson,
+                    `File ${i}: batch SIMD rawSamplesJson must match single-threaded SIMD`
+                ).to.equal(simdSingle.channels[0].rawSamplesJson);
+            }
+        } finally {
+            rmSync(tempDir, { recursive: true, force: true });
+        }
+    });
 });
 

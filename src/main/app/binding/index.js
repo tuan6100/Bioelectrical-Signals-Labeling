@@ -71,3 +71,45 @@ export function buildSignalPoints(rawSamples, freqHz, durationMs) {
     }
     throw new Error('Native module not available for buildSignalPoints');
 }
+
+export function calculateCRC32Simd(text) {
+    if (nativeModule && nativeModule.calculateCRC32Simd) {
+        return nativeModule.calculateCRC32Simd(text);
+    }
+    throw new Error('Native module not available for calculateCRC32Simd');
+}
+
+export function parseNatusTextSimd(text, fileName = '', includeSamples = true) {
+    if (nativeModule && nativeModule.parseNatusTextSimd) {
+        return nativeModule.parseNatusTextSimd(text, fileName, includeSamples);
+    }
+    throw new Error('Native module not available for parseNatusTextSimd');
+}
+
+export function parseNatusFileSimd(filePath, includeSamples = true) {
+    if (nativeModule && nativeModule.parseNatusFileSimd) {
+        return nativeModule.parseNatusFileSimd(filePath, includeSamples);
+    }
+    throw new Error('Native module not available for parseNatusFileSimd');
+}
+
+export function parseNatusFileSimdAsync(filePath, includeSamples = true) {
+    if (nativeModule && nativeModule.parseNatusFileSimdAsync) {
+        return nativeModule.parseNatusFileSimdAsync(filePath, includeSamples);
+    }
+    return Promise.reject(new Error('Native module not available for parseNatusFileSimdAsync'));
+}
+
+export function parseNatusFilesBatchSimdAsync(filePaths, maxThreads = 0, includeSamples = true) {
+    if (nativeModule && nativeModule.parseNatusFilesBatchSimdAsync) {
+        return nativeModule.parseNatusFilesBatchSimdAsync(filePaths, maxThreads, includeSamples);
+    }
+    return Promise.reject(new Error('Native module not available for parseNatusFilesBatchSimdAsync'));
+}
+
+export function getSimdCapabilities() {
+    if (nativeModule && nativeModule.getSimdCapabilities) {
+        return nativeModule.getSimdCapabilities();
+    }
+    return { avx2: false };
+}
