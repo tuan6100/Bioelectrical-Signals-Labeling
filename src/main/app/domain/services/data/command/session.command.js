@@ -167,7 +167,9 @@ export function toggleSessionExported(sessionId, exported) {
         if (!currentSession) {
             throw new Error(`Session with ID ${sessionId} not found`)
         }
-        Session.update(sessionId, { exported: exported ? 1 : 0 })
+        Session.update(sessionId, exported && currentSession.status === 'NEW'
+            ? { exported: 1, status: 'IN_PROGRESS' }
+            : { exported: exported ? 1 : 0 })
         notifySessionUpdate(sessionId)
     })()
 }

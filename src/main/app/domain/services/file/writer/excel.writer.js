@@ -126,9 +126,9 @@ export async function saveSessionToExcel(sessionId, channelId, filePath) {
         }
     }
     await workbook.xlsx.writeFile(filePath)
-    const openResult = await shell.openPath(filePath)
-    if (openResult) {
-        console.warn(`Failed to open exported file: ${openResult}`)
-    }
+    // Don't await: opening Excel takes seconds and would delay the caller's status update
+    shell.openPath(filePath).then(openResult => {
+        if (openResult) console.warn(`Failed to open exported file: ${openResult}`)
+    })
     return filePath
 }
