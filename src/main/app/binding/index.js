@@ -12,7 +12,6 @@ function findNativeBinary() {
     const candidates = [
         path.resolve(__dirname, '../../../../build/Release/biosignal_native.node'),
         path.resolve(__dirname, '../../../build/Release/biosignal_native.node'),
-        path.resolve(__dirname, '../native/bin/biosignal_native.node'),
         path.join(__dirname, 'bin', 'biosignal_native.node'),
     ];
 
