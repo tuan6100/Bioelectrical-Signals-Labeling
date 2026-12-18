@@ -77,17 +77,31 @@ export default function SignalChart({
     const latestViewportRef = useRef(viewport);
     useEffect(() => { latestViewportRef.current = viewport; }, [viewport]);
     const latestEffectiveDurationMsRef = useRef(0);
+    const latestMinLabelDurationMsRef = useRef(0);
+    useEffect(() => {
+        latestMinLabelDurationMsRef.current = Number(minLabelDurationMs) || 0;
+    }, [minLabelDurationMs]);
+
     const autoPanRafRef = useRef(null);
     const autoPanDirRef = useRef(0);
     const autoPanIntensityRef = useRef(0);
     const autoPanLastTsRef = useRef(0);
 
-    const dragStartCanvasXRef = useRef(null);
-    const dragStartTimeRef = useRef(null);
-    const resizeStartCanvasXRef = useRef(null);
+    const pointerCanvasXRef = useRef(null);
+    const dragStateRef = useRef({ active: false, startTime: null, endTime: null });
+    const resizeStateRef = useRef({ active: false, label: null, edge: null, originalStart: null, originalEnd: null });
+    const latestLabelsRef = useRef(labels);
+    useEffect(() => { latestLabelsRef.current = labels; }, [labels]);
 
     const EDGE_PAN_ZONE_PX = 40;
-    const MAX_PAN_MS_PER_SEC = 1200;
+    const MAX_PAN_VIEWPORTS_PER_SEC = 0.85;
+
+    const canvasXToTimeForViewport = useCallback((canvasX, vp) => {
+        if (!vp || chartWidth <= 0) return vp?.startMs ?? 0;
+        const clampedX = Math.max(MARGIN.left, Math.min(MARGIN.left + chartWidth, canvasX));
+        const ratio = (clampedX - MARGIN.left) / chartWidth;
+        return vp.startMs + ratio * (vp.endMs - vp.startMs);
+    }, [MARGIN.left, chartWidth]);
 
     const stopAutoPan = useCallback(() => {
         if (autoPanRafRef.current != null) {
@@ -105,18 +119,18 @@ export default function SignalChart({
         if (chartWidth <= 0) return { dir: 0, intensity: 0 };
         const distLeft = canvasX - leftEdge;
         if (distLeft < EDGE_PAN_ZONE_PX) {
-            const intensity = Math.max(0, (EDGE_PAN_ZONE_PX - distLeft) / EDGE_PAN_ZONE_PX);
+            const intensity = Math.max(0.15, (EDGE_PAN_ZONE_PX - distLeft) / EDGE_PAN_ZONE_PX);
             return {
                 dir: -1,
-                intensity: Math.min(1, intensity)
+                intensity: Math.min(2.0, intensity)
             };
         }
         const distRight = rightEdge - canvasX;
         if (distRight < EDGE_PAN_ZONE_PX) {
-            const intensity = Math.max(0, (EDGE_PAN_ZONE_PX - distRight) / EDGE_PAN_ZONE_PX);
+            const intensity = Math.max(0.15, (EDGE_PAN_ZONE_PX - distRight) / EDGE_PAN_ZONE_PX);
             return {
                 dir: 1,
-                intensity: Math.min(1, intensity)
+                intensity: Math.min(2.0, intensity)
             };
         }
         return { dir: 0, intensity: 0 };
@@ -135,24 +149,52 @@ export default function SignalChart({
             }
 
             const prevTs = autoPanLastTsRef.current || ts;
-            const dtSec = Math.max(0, (ts - prevTs) / 1000);
+            const dtSec = Math.min(0.1, Math.max(0, (ts - prevTs) / 1000));
             autoPanLastTsRef.current = ts;
 
             const vp = latestViewportRef.current;
             const span = Math.max(1, (vp.endMs - vp.startMs));
             const effectiveDurationMs = Number(latestEffectiveDurationMsRef.current) || 0;
             const maxStart = Math.max(0, effectiveDurationMs - span);
-            const deltaMs = dir * intensity * MAX_PAN_MS_PER_SEC * dtSec;
+            const deltaMs = dir * intensity * span * MAX_PAN_VIEWPORTS_PER_SEC * dtSec;
             let newStart = vp.startMs + deltaMs;
             newStart = Math.max(0, Math.min(maxStart, newStart));
             const newEnd = newStart + span;
+            const nextVp = { startMs: newStart, endMs: newEnd };
+            latestViewportRef.current = nextVp;
             if (chartWidth > 0) msPerPixelRef.current = span / chartWidth;
-            onViewportChange({ startMs: newStart, endMs: newEnd });
+            onViewportChange(nextVp);
+
+            const pointerX = pointerCanvasXRef.current;
+            if (pointerX != null) {
+                const rawTime = canvasXToTimeForViewport(pointerX, nextVp);
+                const clampedTime = Math.max(0, Math.min(rawTime, effectiveDurationMs));
+
+                if (isDragging && dragStateRef.current.active) {
+                    dragStateRef.current = { ...dragStateRef.current, endTime: clampedTime };
+                    setDragState(prev => (prev.active ? { ...prev, endTime: clampedTime } : prev));
+                } else if (isResizing && resizeStateRef.current.active && resizeStateRef.current.label) {
+                    const rs = resizeStateRef.current;
+                    const minDur = latestMinLabelDurationMsRef.current;
+                    setLabels(prev => {
+                        const updated = prev.map(l => {
+                            if (l.annotationId !== rs.label.annotationId) return l;
+                            if (rs.edge === 'left') {
+                                return { ...l, startTimeMs: Math.min(clampedTime, rs.originalEnd - minDur) };
+                            }
+                            return { ...l, endTimeMs: Math.max(clampedTime, rs.originalStart + minDur) };
+                        });
+                        latestLabelsRef.current = updated;
+                        return updated;
+                    });
+                }
+            }
+
             autoPanRafRef.current = requestAnimationFrame(step);
         };
 
         autoPanRafRef.current = requestAnimationFrame(step);
-    }, [chartWidth, onViewportChange, stopAutoPan]);
+    }, [chartWidth, onViewportChange, stopAutoPan, canvasXToTimeForViewport]);
 
 
     // ms/div stays fixed on resize (Natus behaviour), so only the ms-per-pixel cache follows the width.
@@ -538,15 +580,19 @@ export default function SignalChart({
         if (dragState.active) {
             const s = Math.min(dragState.startTime, dragState.endTime);
             const e = Math.max(dragState.startTime, dragState.endTime);
-            const x1 = timeToX(s);
-            const x2 = timeToX(e);
+            const x1 = Math.max(MARGIN.left, Math.min(MARGIN.left + chartWidth, timeToX(s)));
+            const x2 = Math.max(MARGIN.left, Math.min(MARGIN.left + chartWidth, timeToX(e)));
 
-            ctx.save();
-            ctx.strokeStyle = 'rgba(100,100,100,0.6)';
-            ctx.lineWidth = 1.5;
-            ctx.setLineDash([5, 5]);
-            ctx.strokeRect(x1, MARGIN.top, x2 - x1, chartHeight);
-            ctx.restore();
+            if (x2 > x1) {
+                ctx.save();
+                ctx.fillStyle = 'rgba(37, 99, 235, 0.12)';
+                ctx.fillRect(x1, MARGIN.top, x2 - x1, chartHeight);
+                ctx.strokeStyle = 'rgba(37, 99, 235, 0.75)';
+                ctx.lineWidth = 1.5;
+                ctx.setLineDash([5, 5]);
+                ctx.strokeRect(x1, MARGIN.top, x2 - x1, chartHeight);
+                ctx.restore();
+            }
         }
 
         if (hoverSample) {
@@ -710,8 +756,10 @@ export default function SignalChart({
 
         if (edgeInfo) {
             interactionStateRef.current.isResizing = true;
-            setResizeState({ active: true, label: edgeInfo.label, edge: edgeInfo.edge, originalStart: edgeInfo.label.startTimeMs, originalEnd: edgeInfo.label.endTimeMs });
-            resizeStartCanvasXRef.current = x;
+            const nextResize = { active: true, label: edgeInfo.label, edge: edgeInfo.edge, originalStart: edgeInfo.label.startTimeMs, originalEnd: edgeInfo.label.endTimeMs };
+            resizeStateRef.current = nextResize;
+            setResizeState(nextResize);
+            pointerCanvasXRef.current = x;
             return;
         }
         if (e.ctrlKey || e.metaKey) {
@@ -733,9 +781,10 @@ export default function SignalChart({
                 return;
             }
             interactionStateRef.current.isDragging = true;
-            setDragState({ active: true, startTime: time, endTime: time });
-            dragStartCanvasXRef.current = x;
-            dragStartTimeRef.current = time;
+            const nextDrag = { active: true, startTime: time, endTime: time };
+            dragStateRef.current = nextDrag;
+            setDragState(nextDrag);
+            pointerCanvasXRef.current = x;
         }
     };
 
@@ -743,6 +792,7 @@ export default function SignalChart({
         const rect = canvasRef.current.getBoundingClientRect();
         const x = e.clientX - rect.left;
         const y = e.clientY - rect.top;
+        pointerCanvasXRef.current = x;
 
         if (contextMenu.visible) {
             const menuElement = document.getElementById('label-context-menu');
@@ -756,12 +806,8 @@ export default function SignalChart({
             }
         }
 
-        const stableMsPerPx = msPerPixelRef.current || ((renderViewport.endMs - renderViewport.startMs) / Math.max(1, chartWidth));
-        const anchorX = dragStartCanvasXRef.current;
-        const anchorT = dragStartTimeRef.current;
-        const time = (anchorX != null && anchorT != null)
-            ? (anchorT + (x - anchorX) * stableMsPerPx)
-            : xToTime(x);
+        const currentVp = latestViewportRef.current || renderViewport;
+        const time = canvasXToTimeForViewport(x, currentVp);
 
         if (!contextMenu.visible && !interactionStateRef.current.isPanning && (interactionStateRef.current.isDragging || interactionStateRef.current.isResizing)) {
             const { dir, intensity } = computeEdgePan(x);
@@ -786,23 +832,25 @@ export default function SignalChart({
         const effectiveMinResizeMs = Number(minLabelDurationMs) || 0;
 
         if (interactionStateRef.current.isResizing) {
-            const baseX = resizeStartCanvasXRef.current;
-            const newTimeUnclamped = (baseX != null)
-                ? ((resizeState.edge === 'left' ? resizeState.originalStart : resizeState.originalEnd) + (x - baseX) * stableMsPerPx)
-                : xToTime(x);
-            const newTime = Math.max(0, Math.min(newTimeUnclamped, effectiveDurationMs));
-            setLabels(prev => prev.map(l => {
-                if (l.annotationId !== resizeState.label.annotationId) return l;
-                if (resizeState.edge === 'left') {
-                    const maxStart = resizeState.originalEnd - effectiveMinResizeMs;
-                    const newStart = Math.min(newTime, maxStart);
-                    return { ...l, startTimeMs: newStart };
-                } else {
-                    const minEnd = resizeState.originalStart + effectiveMinResizeMs;
-                    const newEnd = Math.max(newTime, minEnd);
-                    return { ...l, endTimeMs: newEnd };
-                }
-            }));
+            const rs = resizeStateRef.current;
+            if (!rs.label) return;
+            const newTime = Math.max(0, Math.min(time, effectiveDurationMs));
+            setLabels(prev => {
+                const updated = prev.map(l => {
+                    if (l.annotationId !== rs.label.annotationId) return l;
+                    if (rs.edge === 'left') {
+                        const maxStart = rs.originalEnd - effectiveMinResizeMs;
+                        const newStart = Math.min(newTime, maxStart);
+                        return { ...l, startTimeMs: newStart };
+                    } else {
+                        const minEnd = rs.originalStart + effectiveMinResizeMs;
+                        const newEnd = Math.max(newTime, minEnd);
+                        return { ...l, endTimeMs: newEnd };
+                    }
+                });
+                latestLabelsRef.current = updated;
+                return updated;
+            });
             return;
         }
 
@@ -826,6 +874,7 @@ export default function SignalChart({
 
         if (interactionStateRef.current.isDragging) {
             const clamped = Math.max(0, Math.min(time, effectiveDurationMs));
+            dragStateRef.current = { ...dragStateRef.current, endTime: clamped };
             setDragState(prev => ({ ...prev, endTime: clamped }));
         } else if (interactionStateRef.current.isPanning) {
             const dx = x - panState.startX;
@@ -847,8 +896,9 @@ export default function SignalChart({
 
         if (interactionStateRef.current.isResizing) {
             interactionStateRef.current.isResizing = false;
-            const resizedLabel = labels.find(l => l.annotationId === resizeState.label.annotationId);
-            if (resizedLabel && (resizedLabel.startTimeMs !== resizeState.originalStart || resizedLabel.endTimeMs !== resizeState.originalEnd)) {
+            const rs = resizeStateRef.current;
+            const resizedLabel = latestLabelsRef.current.find(l => l.annotationId === rs.label?.annotationId);
+            if (resizedLabel && (resizedLabel.startTimeMs !== rs.originalStart || resizedLabel.endTimeMs !== rs.originalEnd)) {
                 try {
                     const updated = await fetchUpdateAnnotation(resizedLabel.annotationId, {
                         channelId,
@@ -856,10 +906,11 @@ export default function SignalChart({
                         endTimeMs: resizedLabel.endTimeMs
                     });
                     if (updated) {
-                        const nextLabels = labels.map(l => l.annotationId === resizedLabel.annotationId ?
+                        const nextLabels = latestLabelsRef.current.map(l => l.annotationId === resizedLabel.annotationId ?
                             {...l, startTimeMs: updated.startTimeMs, endTimeMs: updated.endTimeMs} :
                             l
                         );
+                        latestLabelsRef.current = nextLabels;
                         setLabels(nextLabels);
                         dispatchAnnotationsUpdated(nextLabels);
                     } else {
@@ -868,20 +919,23 @@ export default function SignalChart({
                 } catch(e) {
                     console.error('Failed to update annotation, rolling back UI.', e);
                     setLabels(prev => prev.map(l =>
-                        l.annotationId === resizeState.label.annotationId ? {
-                            ...l, startTimeMs: resizeState.originalStart, endTimeMs: resizeState.originalEnd} : l
+                        l.annotationId === rs.label.annotationId ? {
+                            ...l, startTimeMs: rs.originalStart, endTimeMs: rs.originalEnd} : l
                     ));
                 }
             }
-            setResizeState({ active: false, label: null, edge: null, originalStart: null, originalEnd: null });
-            resizeStartCanvasXRef.current = null;
+            const emptyResize = { active: false, label: null, edge: null, originalStart: null, originalEnd: null };
+            resizeStateRef.current = emptyResize;
+            setResizeState(emptyResize);
+            pointerCanvasXRef.current = null;
             return;
         }
 
         if (interactionStateRef.current.isDragging) {
             interactionStateRef.current.isDragging = false;
-            let s = Math.min(dragState.startTime, dragState.endTime);
-            let eTime = Math.max(dragState.startTime, dragState.endTime);
+            const latestDrag = dragStateRef.current;
+            let s = Math.min(latestDrag.startTime, latestDrag.endTime);
+            let eTime = Math.max(latestDrag.startTime, latestDrag.endTime);
             if (eTime - s > 0) {
                 try {
                     const created = await fetchCreateAnnotation({ channelId, startTime: s, endTime: eTime, name: 'Unknown', note: '' });
@@ -893,15 +947,19 @@ export default function SignalChart({
                             name: created.labelName || 'Unknown',
                             labelName: created.labelName || 'Unknown',
                             note: created.note ?? '', state: 'persisted' };
-                        const updatedLabels = [...labels, newAnn];
+                        const updatedLabels = [...latestLabelsRef.current, newAnn];
+                        latestLabelsRef.current = updatedLabels;
                         setLabels(updatedLabels);
                         dispatchAnnotationsUpdated(updatedLabels);
 
-                        const labelX = timeToX(newAnn.startTimeMs);
+                        const currentVp = latestViewportRef.current || renderViewport;
+                        const span = Math.max(1, currentVp.endMs - currentVp.startMs);
+                        const endX = MARGIN.left + ((newAnn.endTimeMs - currentVp.startMs) / span) * chartWidth;
+                        const clampedMenuOffsetX = Math.max(MARGIN.left + 12, Math.min(MARGIN.left + chartWidth - 220, endX));
                         const canvasRect = canvasRef.current.getBoundingClientRect();
                         setContextMenu({
                             visible: true,
-                            x: canvasRect.left + labelX + 20,
+                            x: canvasRect.left + clampedMenuOffsetX,
                             y: canvasRect.top + MARGIN.top + 20,
                             type: 'persisted',
                             targetLabel: newAnn,
@@ -911,9 +969,10 @@ export default function SignalChart({
                     }
                 } catch (err) { console.error(err); }
             }
-            setDragState({ active: false, startTime: null, endTime: null });
-            dragStartCanvasXRef.current = null;
-            dragStartTimeRef.current = null;
+            const emptyDrag = { active: false, startTime: null, endTime: null };
+            dragStateRef.current = emptyDrag;
+            setDragState(emptyDrag);
+            pointerCanvasXRef.current = null;
         }
         if (interactionStateRef.current.isPanning) {
             interactionStateRef.current.isPanning = false;
@@ -1178,13 +1237,14 @@ export default function SignalChart({
 
     useEffect(() => {
         return () => {
+            stopAutoPan();
             stopPlayback();
             if (programmaticScrollTimerRef.current != null) {
                 clearTimeout(programmaticScrollTimerRef.current);
                 programmaticScrollTimerRef.current = null;
             }
         };
-    }, [stopPlayback, samples]);
+    }, [stopAutoPan, stopPlayback, samples]);
 
     const handlePlaybackSpeedChange = useCallback((e) => {
         const nextSpeed = Number(e.target.value);
@@ -1284,6 +1344,7 @@ export default function SignalChart({
                 onPointerDown={handlePointerDown}
                 onPointerMove={handlePointerMove}
                 onPointerUp={handlePointerUp}
+                onPointerCancel={handlePointerUp}
                 onPointerLeave={handlePointerLeave}
                 onContextMenu={handleContextMenu}
                 onDoubleClick={handleDoubleClick}

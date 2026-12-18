@@ -134,9 +134,9 @@ ipcMain.handle("file:importReviewed", async (event) => {
         properties: ['openFile', 'multiSelections'],
         filters: [{ name: 'Excel Files', extensions: ['xlsx'] }],
     })
-    if (canceled || filePaths.length === 0) return;
+    if (canceled || filePaths.length === 0) return { canceled: true };
     store.set('userPreferences.lastExcelDir', path.dirname(filePaths[0]));
-    await processExcelFiles(window, filePaths);
+    return await processExcelFiles(window, filePaths);
 });
 
 ipcMain.removeHandler('file:openFolder')
@@ -181,13 +181,32 @@ ipcMain.handle("file:openFolder", async (event) => {
         }
         store.set('userPreferences.lastOpenedDir', lastOpenedDir)
         let txtResult = null
+        let excelResult = null
         if (txtFiles.length > 0) {
             txtResult = await processTxtFiles(window, txtFiles)
         }
         if (xlsxFiles.length > 0) {
-            await processExcelFiles(window, xlsxFiles)
+            excelResult = await processExcelFiles(window, xlsxFiles)
         }
-        return txtResult
+        if (txtResult && excelResult) {
+            const imported = [...(txtResult.imported || []), ...(excelResult.imported || [])]
+            const updated = [...(txtResult.updated || []), ...(excelResult.updated || [])]
+            const alreadyImported = [...(txtResult.alreadyImported || []), ...(excelResult.alreadyImported || [])]
+            const errors = [...(txtResult.errors || []), ...(excelResult.errors || [])]
+            return {
+                importId: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+                total: (txtResult.total || 0) + (excelResult.total || 0),
+                imported,
+                updated,
+                alreadyImported,
+                errors,
+                sessionIds: [...new Set([
+                    ...(txtResult.sessionIds || []),
+                    ...(excelResult.sessionIds || []),
+                ])],
+            }
+        }
+        return txtResult || excelResult
     } catch (err) {
         console.error('Error reading folder:', err)
         dialog.showErrorBox('Error Reading Folder', `An error occurred while reading the folder: ${err.message}`)

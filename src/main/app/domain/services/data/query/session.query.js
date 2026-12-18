@@ -1,6 +1,7 @@
 import Channel from "../../../../persistence/dao/channel.dao.js";
 import Session from "../../../../persistence/dao/session.dao.js";
 import { buildSignalPoints, isNativeAvailable } from "../../../../binding/index.js";
+import { decodeSamplesFromStorage } from "../../../utils/samples-blob.util.js";
 
 export function getDefaultSession(sessionId) {
     const session =  Session.findAllRelatedById(sessionId)
@@ -30,12 +31,13 @@ export function getChannelSignal(channelId) {
     const first = rows[0]
     const raw = first.raw_samples_uv
 
-    const freqKHz = first.subsampled_khz ?? first.sampling_frequency_khz
+    const freqKHz = (first.subsampled_khz > 0 ? first.subsampled_khz : null)
+        ?? (first.sampling_frequency_khz > 0 ? first.sampling_frequency_khz : null)
     let freqHz = (freqKHz ?? 0) * 1000
-    let durationMs = first.duration_ms
+    let durationMs = first.duration_ms > 0 ? first.duration_ms : null
 
     let timeSeries = []
-    if (isNativeAvailable && typeof raw === 'string') {
+    if (isNativeAvailable && (Buffer.isBuffer(raw) || typeof raw === 'string')) {
         try {
             const start = performance.now()
             timeSeries = buildSignalPoints(raw, freqHz, durationMs || 0)
@@ -50,16 +52,7 @@ export function getChannelSignal(channelId) {
         const start = performance.now()
         let samplesArr = []
         try {
-            if (typeof raw === 'string') {
-                const cleaned = raw.trim().replace(/^\uFEFF/, "")
-                let parsed = JSON.parse(cleaned)
-                if (typeof parsed === 'string') {
-                    parsed = JSON.parse(parsed)
-                }
-                samplesArr = Array.isArray(parsed) ? parsed : []
-            } else if (Array.isArray(raw)) {
-                samplesArr = raw
-            }
+            samplesArr = decodeSamplesFromStorage(raw)
         } catch (e) {
             throw new Error(`Failed to parse channel samples for channelId=${channelId}: ${e.message}`)
         }
@@ -73,12 +66,21 @@ export function getChannelSignal(channelId) {
         }
 
         const dtMs = freqHz ? 1000 / freqHz : (durationMs && samplesArr.length ? durationMs / samplesArr.length : 1)
-        timeSeries = samplesArr.map((value, index) => ({
-            time: +(index * dtMs).toFixed(3),
-            value: -value
-        }))
+        timeSeries = new Array(samplesArr.length)
+        for (let index = 0; index < samplesArr.length; index++) {
+            timeSeries[index] = {
+                time: +(index * dtMs).toFixed(3),
+                value: -samplesArr[index]
+            }
+        }
         const end = performance.now();
         console.debug(`Time taken to execute NodeJS timeSeries calculation is ${end - start}ms.`)
+    }
+    if ((!freqHz || freqHz <= 0) && durationMs && timeSeries.length > 1) {
+        freqHz = 1000 / (durationMs / timeSeries.length)
+    }
+    if (!durationMs && freqHz && timeSeries.length > 0) {
+        durationMs = (timeSeries.length / freqHz) * 1000
     }
     const seen = new Set()
     let annotations = rows.reduce((acc, r) => {
