@@ -256,7 +256,7 @@ async function parseFileJsFullPipeline(filePath) {
                         channelNumber,
                         dataType: 'Averaged Data',
                         samples,
-                        rawSamplesJson: JSON.stringify(samples),
+                        samplesFloat32Buffer: Buffer.from(Float32Array.from(samples).buffer),
                         subsampledKhz: subKhz,
                         durationMs: durMs,
                     });
@@ -281,7 +281,7 @@ async function parseFileJsFullPipeline(filePath) {
                 channelNumber: chNum,
                 dataType,
                 samples: combined,
-                rawSamplesJson: JSON.stringify(combined),
+                samplesFloat32Buffer: Buffer.from(Float32Array.from(combined).buffer),
                 subsampledKhz: subKhz,
                 durationMs: combined.length / subKhz,
             });
@@ -485,7 +485,7 @@ async function main() {
     ));
 
     results.push(await runModeBenchmark(
-        'SimdNatusParser (1 Thread, sync, JSON-only)',
+        'SimdNatusParser (1 Thread, sync, Float32-BLOB)',
         () => {
             for (const f of files) native.parseNatusFileSimd(f, false);
         },
@@ -496,7 +496,7 @@ async function main() {
     for (const t of opts.threads) {
         const tLabel = t === 0 ? `auto(${cpus.length})` : `${t} Threads`;
         results.push(await runModeBenchmark(
-            `SimdNatusParser Batch Async (${tLabel}, JSON-only)`,
+            `SimdNatusParser Batch Async (${tLabel}, Float32-BLOB)`,
             async () => {
                 await native.parseNatusFilesBatchSimdAsync(files, t, false);
             },

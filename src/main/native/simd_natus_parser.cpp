@@ -230,12 +230,12 @@ std::string SimdNatusParser::readUtf16leFile(const std::string& filePath) const 
     return simd::decodeUtf16LeSimd(buffer.data(), static_cast<size_t>(bytesRead));
 }
 
-NatusParseResult SimdNatusParser::parseFile(const std::string& filePath, bool preformatJson) const {
+NatusParseResult SimdNatusParser::parseFile(const std::string& filePath) const {
     std::string text = readUtf16leFile(filePath);
-    return parseText(std::move(text), filePath, preformatJson);
+    return parseText(std::move(text), filePath);
 }
 
-NatusParseResult SimdNatusParser::parseText(std::string text, const std::string& /*fileName*/, bool preformatJson) const {
+NatusParseResult SimdNatusParser::parseText(std::string text, const std::string& /*fileName*/) const {
     NatusParseResult result;
     if (text.empty()) return result;
 
@@ -265,10 +265,8 @@ NatusParseResult SimdNatusParser::parseText(std::string text, const std::string&
         size_t lineEnd = nl ? static_cast<size_t>(nl - base) : textLen;
         std::string_view line = simd::trimView(std::string_view(base + lineStart, lineEnd - lineStart));
         lineStart = lineEnd + 1;
-
         if (line.empty() || line[0] == ';') continue;
         if (line.size() >= 3 && line[0] == '.' && line[1] == '.' && line[2] == '.') continue;
-
         if (line[0] == '[') {
             const char* cb = static_cast<const char*>(std::memchr(line.data(), ']', line.size()));
             if (cb != nullptr) {
@@ -475,9 +473,6 @@ NatusParseResult SimdNatusParser::parseText(std::string text, const std::string&
                     ch.subsampledKhz = subKhz;
                     ch.durationMs = durMs;
                     ch.samples = std::move(samples);
-                    if (preformatJson) {
-                        ch.rawSamplesJson = simd::formatSamplesJsonFast(ch.samples);
-                    }
                     result.channels.push_back(std::move(ch));
                 }
             }
@@ -506,9 +501,6 @@ NatusParseResult SimdNatusParser::parseText(std::string text, const std::string&
 
             double subKhz = ch.subsampledKhz > 0.0 ? ch.subsampledKhz : 19.2;
             ch.durationMs = static_cast<double>(ch.samples.size()) / subKhz;
-            if (preformatJson) {
-                ch.rawSamplesJson = simd::formatSamplesJsonFast(ch.samples);
-            }
             result.channels.push_back(std::move(ch));
         }
     };
@@ -519,8 +511,7 @@ NatusParseResult SimdNatusParser::parseText(std::string text, const std::string&
 }
 
 std::vector<BatchParseItem> SimdNatusParser::parseFilesParallel(const std::vector<std::string>& filePaths,
-                                                                size_t maxThreads,
-                                                                bool preformatJson) const {
+                                                                size_t maxThreads) const {
     const size_t total = filePaths.size();
     std::vector<BatchParseItem> results(total);
     if (total == 0) return results;
@@ -534,7 +525,7 @@ std::vector<BatchParseItem> SimdNatusParser::parseFilesParallel(const std::vecto
         for (size_t i = 0; i < total; ++i) {
             results[i].filePath = filePaths[i];
             try {
-                results[i].result = parseFile(filePaths[i], preformatJson);
+                results[i].result = parseFile(filePaths[i]);
                 results[i].ok = true;
             } catch (const std::exception& e) {
                 results[i].ok = false;
@@ -558,7 +549,7 @@ std::vector<BatchParseItem> SimdNatusParser::parseFilesParallel(const std::vecto
                 if (idx >= total) break;
                 results[idx].filePath = filePaths[idx];
                 try {
-                    results[idx].result = parseFile(filePaths[idx], preformatJson);
+                    results[idx].result = parseFile(filePaths[idx]);
                     results[idx].ok = true;
                 } catch (const std::exception& e) {
                     results[idx].ok = false;

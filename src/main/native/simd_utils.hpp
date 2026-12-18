@@ -572,39 +572,27 @@ inline std::vector<double> parseSamplesSimd(std::string_view raw, double scale =
     return samples;
 }
 
-// Fast JSON array serialization for double samples (runs off-main-thread in AsyncWorker / batch mode).
-inline std::string formatSamplesJsonFast(const std::vector<double>& samples) {
-    std::string out;
-    out.reserve(samples.size() * 10 + 2);
-    out.push_back('[');
-    char buf[32];
-    for (size_t i = 0; i < samples.size(); ++i) {
-        if (i > 0) out.push_back(',');
-        double v = std::isfinite(samples[i]) ? samples[i] : 0.0;
-        if (v == 0.0) {
-            out.push_back('0');
-            continue;
+// AVX2/SSE2 conversion from double[] to little-endian float32[] for compact BLOB DB storage.
+inline void convertDoublesToFloat32Simd(const double* src, float* dst, size_t n) noexcept {
+    size_t i = 0;
+#if BIOSIGNAL_X86_SIMD
+    if (hasAvx2()) {
+        for (; i + 4 <= n; i += 4) {
+            __m256d vd = _mm256_loadu_pd(src + i);
+            __m128 vf = _mm256_cvtpd_ps(vd);
+            _mm_storeu_ps(dst + i, vf);
         }
-        // Fast integer path when exact integer in safe range (very common for mV -> uV scaled values like 20, -350, -4160)
-        if (std::abs(v) < 1e15) {
-            int64_t iv = static_cast<int64_t>(v);
-            if (static_cast<double>(iv) == v) {
-                auto [ptr, ec] = std::to_chars(buf, buf + sizeof(buf), iv);
-                if (ec == std::errc()) {
-                    out.append(buf, static_cast<size_t>(ptr - buf));
-                    continue;
-                }
-            }
-        }
-        auto [ptr, ec] = std::to_chars(buf, buf + sizeof(buf), v);
-        if (ec == std::errc()) {
-            out.append(buf, static_cast<size_t>(ptr - buf));
-        } else {
-            out.push_back('0');
+    } else {
+        for (; i + 2 <= n; i += 2) {
+            __m128d vd = _mm_loadu_pd(src + i);
+            __m128 vf = _mm_cvtpd_ps(vd);
+            _mm_storel_pi(reinterpret_cast<__m64*>(dst + i), vf);
         }
     }
-    out.push_back(']');
-    return out;
+#endif
+    for (; i < n; ++i) {
+        dst[i] = static_cast<float>(std::isfinite(src[i]) ? src[i] : 0.0);
+    }
 }
 
 } // namespace biosignal::simd

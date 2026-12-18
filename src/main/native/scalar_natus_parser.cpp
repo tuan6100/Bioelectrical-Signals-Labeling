@@ -207,28 +207,9 @@ void ScalarNatusParser::assertSampleCountMatchesDuration(std::string_view sectio
     }
 }
 
-NatusParseResult ScalarNatusParser::parseFile(const std::string& filePath, bool preformatJson) const {
+NatusParseResult ScalarNatusParser::parseFile(const std::string& filePath) const {
     std::string text = readUtf16leFile(filePath);
-    return parseText(std::move(text), filePath, preformatJson);
-}
-
-std::string ScalarNatusParser::formatSamplesJson(const std::vector<double>& samples) {
-    std::string jsonStr;
-    jsonStr.reserve(samples.size() * 12 + 2);
-    jsonStr.push_back('[');
-    char numBuf[32];
-    for (size_t s = 0; s < samples.size(); ++s) {
-        if (s > 0) jsonStr.push_back(',');
-        double val = std::isfinite(samples[s]) ? samples[s] : 0.0;
-        auto [ptr, ec] = std::to_chars(numBuf, numBuf + sizeof(numBuf), val);
-        if (ec == std::errc()) {
-            jsonStr.append(numBuf, static_cast<size_t>(ptr - numBuf));
-        } else {
-            jsonStr.push_back('0');
-        }
-    }
-    jsonStr.push_back(']');
-    return jsonStr;
+    return parseText(std::move(text), filePath);
 }
 
 struct RawSweep {
@@ -239,7 +220,7 @@ struct RawSweep {
     double durationMs = 0.0;
 };
 
-NatusParseResult ScalarNatusParser::parseText(std::string text, const std::string& fileName, bool preformatJson) const {
+NatusParseResult ScalarNatusParser::parseText(std::string text, const std::string& fileName) const {
     NatusParseResult result;
     if (text.empty()) return result;
 
@@ -553,18 +534,11 @@ NatusParseResult ScalarNatusParser::parseText(std::string text, const std::strin
         }
     }
 
-    if (preformatJson) {
-        for (auto& ch : result.channels) {
-            ch.rawSamplesJson = formatSamplesJson(ch.samples);
-        }
-    }
-
     return result;
 }
 
 std::vector<BatchParseItem> ScalarNatusParser::parseFilesParallel(const std::vector<std::string>& filePaths,
-                                                            size_t maxThreads,
-                                                            bool preformatJson) const {
+                                                                  size_t maxThreads) const {
     const size_t total = filePaths.size();
     std::vector<BatchParseItem> results(total);
     if (total == 0) return results;
@@ -585,7 +559,7 @@ std::vector<BatchParseItem> ScalarNatusParser::parseFilesParallel(const std::vec
                 if (idx >= total) break;
                 results[idx].filePath = filePaths[idx];
                 try {
-                    results[idx].result = parseFile(filePaths[idx], preformatJson);
+                    results[idx].result = parseFile(filePaths[idx]);
                     results[idx].ok = true;
                 } catch (const std::exception& e) {
                     results[idx].ok = false;

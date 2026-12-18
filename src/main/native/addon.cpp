@@ -56,26 +56,16 @@ Napi::Object convertParseResultToJs(Napi::Env env,
             chObj.Set("samples", samplesArr);
         }
 
-        if (!ch.rawSamplesJson.empty()) {
-            chObj.Set("rawSamplesJson", Napi::String::New(env, ch.rawSamplesJson));
-        } else {
-            std::string jsonStr;
-            jsonStr.reserve(ch.samples.size() * 12 + 2);
-            jsonStr.push_back('[');
-            char numBuf[32];
-            for (size_t s = 0; s < ch.samples.size(); ++s) {
-                if (s > 0) jsonStr.push_back(',');
-                double val = std::isfinite(ch.samples[s]) ? ch.samples[s] : 0.0;
-                auto [ptr, ec] = std::to_chars(numBuf, numBuf + sizeof(numBuf), val);
-                if (ec == std::errc()) {
-                    jsonStr.append(numBuf, static_cast<size_t>(ptr - numBuf));
-                } else {
-                    jsonStr.push_back('0');
-                }
-            }
-            jsonStr.push_back(']');
-            chObj.Set("rawSamplesJson", Napi::String::New(env, jsonStr));
+        // Raw IEEE-754 little-endian Float32 Buffer for compact zero-parse SQLite BLOB storage
+        Napi::Buffer<uint8_t> f32Buf = Napi::Buffer<uint8_t>::New(env, ch.samples.size() * sizeof(float));
+        if (!ch.samples.empty()) {
+            biosignal::simd::convertDoublesToFloat32Simd(
+                ch.samples.data(),
+                reinterpret_cast<float*>(f32Buf.Data()),
+                ch.samples.size()
+            );
         }
+        chObj.Set("samplesFloat32Buffer", f32Buf);
 
         chArr.Set(i, chObj);
     }
@@ -99,7 +89,7 @@ public:
 
     void Execute() override {
         try {
-            result_ = parser_->parseFile(filePath_, true);
+            result_ = parser_->parseFile(filePath_);
         } catch (const std::exception& e) {
             SetError(e.what());
         } catch (...) {
@@ -143,7 +133,7 @@ public:
 
     void Execute() override {
         try {
-            items_ = parser_->parseFilesParallel(filePaths_, maxThreads_, true);
+            items_ = parser_->parseFilesParallel(filePaths_, maxThreads_);
         } catch (const std::exception& e) {
             SetError(e.what());
         } catch (...) {
@@ -195,7 +185,7 @@ Napi::Value parseTextWithBackend(const Napi::CallbackInfo& info, biosignal::Pars
         std::string fileName = info.Length() > 1 && info[1].IsString() ? info[1].As<Napi::String>().Utf8Value() : "";
         bool includeSamples = info.Length() > 2 && info[2].IsBoolean() ? info[2].As<Napi::Boolean>().Value() : true;
         auto parser = getParser(backend);
-        biosignal::NatusParseResult res = parser->parseText(std::move(text), fileName, backend == biosignal::ParserBackend::Simd);
+        biosignal::NatusParseResult res = parser->parseText(std::move(text), fileName);
         return convertParseResultToJs(env, res, includeSamples);
     } catch (const std::exception& e) {
         Napi::Error::New(env, e.what()).ThrowAsJavaScriptException();
@@ -216,7 +206,7 @@ Napi::Value parseFileWithBackend(const Napi::CallbackInfo& info, biosignal::Pars
         std::string filePath = info[0].As<Napi::String>().Utf8Value();
         bool includeSamples = info.Length() > 1 && info[1].IsBoolean() ? info[1].As<Napi::Boolean>().Value() : true;
         auto parser = getParser(backend);
-        biosignal::NatusParseResult res = parser->parseFile(filePath, backend == biosignal::ParserBackend::Simd);
+        biosignal::NatusParseResult res = parser->parseFile(filePath);
         return convertParseResultToJs(env, res, includeSamples);
     } catch (const std::exception& e) {
         Napi::Error::New(env, e.what()).ThrowAsJavaScriptException();
@@ -377,6 +367,23 @@ Napi::Value buildSignalPoints(const Napi::CallbackInfo& info) {
         if (typedArr.TypedArrayType() == napi_float64_array) {
             Napi::Float64Array f64 = typedArr.As<Napi::Float64Array>();
             samples.assign(f64.Data(), f64.Data() + f64.ElementLength());
+        } else if (typedArr.TypedArrayType() == napi_float32_array) {
+            Napi::Float32Array f32 = typedArr.As<Napi::Float32Array>();
+            size_t len = f32.ElementLength();
+            const float* src = f32.Data();
+            samples.resize(len);
+            for (size_t i = 0; i < len; ++i) samples[i] = static_cast<double>(src[i]);
+        } else if (typedArr.TypedArrayType() == napi_uint8_array) {
+            // Node Buffer (from SQLite Float32 BLOB) is a Uint8Array in N-API
+            Napi::Uint8Array u8 = typedArr.As<Napi::Uint8Array>();
+            size_t count = u8.ByteLength() / sizeof(float);
+            samples.resize(count);
+            const uint8_t* rawBytes = u8.Data();
+            for (size_t i = 0; i < count; ++i) {
+                float fv = 0.0f;
+                std::memcpy(&fv, rawBytes + i * sizeof(float), sizeof(float));
+                samples[i] = static_cast<double>(fv);
+            }
         } else {
             Napi::Object obj = typedArr.As<Napi::Object>();
             size_t len = typedArr.ElementLength();

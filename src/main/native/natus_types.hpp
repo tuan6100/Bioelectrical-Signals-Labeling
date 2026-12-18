@@ -8,7 +8,6 @@ struct ChannelData {
     int channelNumber = 1;
     std::string dataType;
     std::vector<double> samples;
-    std::string rawSamplesJson;
     double samplingFrequencyKhz = 0.0;
     double subsampledKhz = 0.0;
     double durationMs = 0.0;
