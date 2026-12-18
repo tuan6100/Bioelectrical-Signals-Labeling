@@ -41,7 +41,14 @@ const removeVietnameseTones = (str) => {
     return str;
 }
 
-const LabelTable = ({ channelId, annotations, samples, sessionStatus, loading = false }) => {
+const LabelTable = ({
+    channelId,
+    annotations,
+    samples,
+    sessionStatus,
+    showRevisionCheckbox: showRevisionCheckboxProp,
+    loading = false
+}) => {
     const [selectedId, setSelectedId] = useState(null)
     const selectedIdRef = useRef(selectedId)
     const prevLengthRef = useRef(null)
@@ -61,7 +68,9 @@ const LabelTable = ({ channelId, annotations, samples, sessionStatus, loading = 
     const [dropdownPosition, setDropdownPosition] = useState({ top: 0, left: 0, width: 0 })
     const [highlightedIndex, setHighlightedIndex] = useState(-1)
 
-    const showRevisionCheckbox = ['WAIT_FOR_DOUBLE_CHECK', 'DOCTOR_COMPLETED', 'NEEDS_REVISION'].includes(sessionStatus);
+    const showRevisionCheckbox = showRevisionCheckboxProp !== undefined
+        ? showRevisionCheckboxProp
+        : ['WAIT_FOR_DOUBLE_CHECK', 'NEEDS_REVISION'].includes(sessionStatus);
 
     const overlapGroupColors = ['#FF6B6B']
 
