@@ -1,4 +1,5 @@
 import { db as sqliteDb } from "../connection/sqlite.connection.js";
+import { encodeSamplesToFloat32Blob } from "../../domain/utils/samples-blob.util.js";
 
 export default class Channel {
     constructor(
@@ -33,20 +34,21 @@ export default class Channel {
         const stmt = Channel.db.prepare(`
             INSERT INTO channels (
                 channel_id, session_id, channel_number, data_type, raw_samples_uv,
-                sampling_frequency_khz, subsampled_khz, duration_ms
+                sampling_frequency_khz, subsampled_khz, duration_ms, double_checked
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
         `)
-        const samplesStr = typeof this.rawSamplesUv === 'string' ? this.rawSamplesUv : JSON.stringify(this.rawSamplesUv)
+        const samplesBlob = encodeSamplesToFloat32Blob(this.rawSamplesUv)
         const resultingChanges = stmt.run(
             this.channelId,
             this.sessionId,
             this.channelNumber,
             this.dataType,
-            samplesStr,
+            samplesBlob,
             this.samplingFrequencyKhz,
             this.subsampledKhz,
-            this.durationMs
+            this.durationMs,
+            this.doubleChecked ?? null
         )
         this.channelId = resultingChanges.lastInsertRowid
         return this
@@ -57,21 +59,22 @@ export default class Channel {
             const stmt = Channel.db.prepare(`
                 INSERT INTO channels (
                     channel_id, session_id, channel_number, data_type, raw_samples_uv,
-                    sampling_frequency_khz, subsampled_khz, duration_ms
+                    sampling_frequency_khz, subsampled_khz, duration_ms, double_checked
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             `)
             for (const channel of channelList) {
-                const samplesStr = typeof channel.rawSamplesUv === 'string' ? channel.rawSamplesUv : JSON.stringify(channel.rawSamplesUv)
+                const samplesBlob = encodeSamplesToFloat32Blob(channel.rawSamplesUv)
                 stmt.run(
                     channel.channelId,
                     channel.sessionId,
                     channel.channelNumber,
                     channel.dataType,
-                    samplesStr,
+                    samplesBlob,
                     channel.samplingFrequencyKhz,
                     channel.subsampledKhz,
-                    channel.durationMs
+                    channel.durationMs,
+                    channel.doubleChecked ?? null
                 )
             }
         })
@@ -129,7 +132,7 @@ export default class Channel {
     static findBySessionId(sessionId) {
         const stmt = Channel.db.prepare(`
             SELECT 
-                channel_id, session_id, channel_number,
+                channel_id, session_id, channel_number, data_type,
                 sampling_frequency_khz, subsampled_khz, duration_ms, double_checked
             FROM channels 
             WHERE session_id = ?
@@ -142,6 +145,7 @@ export default class Channel {
                 row.session_id,
                 row.channel_number,
                 row.data_type,
+                null,
                 row.sampling_frequency_khz,
                 row.subsampled_khz,
                 row.duration_ms,
@@ -226,6 +230,16 @@ export default class Channel {
             WHERE channel_id = ?
         `)
         const info = stmt.run(checkedValue, channelId)
+        return info.changes > 0
+    }
+
+    static updateDoubleCheckedBySessionId(sessionId, checkedValue) {
+        const stmt = Channel.db.prepare(`
+            UPDATE channels 
+            SET double_checked = ?
+            WHERE session_id = ?
+        `)
+        const info = stmt.run(checkedValue, sessionId)
         return info.changes > 0
     }
 

@@ -46,6 +46,9 @@ export default function SessionRow({
                     {highlightType === 'imported' && (
                         <span className="session-highlight-tag session-highlight-tag-imported">New</span>
                     )}
+                    {highlightType === 'updated' && (
+                        <span className="session-highlight-tag session-highlight-tag-updated">Updated</span>
+                    )}
                     {highlightType === 'existing' && (
                         <span className="session-highlight-tag session-highlight-tag-existing">Existing</span>
                     )}

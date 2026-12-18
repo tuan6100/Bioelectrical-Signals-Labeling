@@ -1,19 +1,209 @@
 import fs from "fs/promises"
+import os from "node:os"
 import path from "node:path"
-import { saveJson } from "../writer/json.writer.js"
 import { isNatusSignature } from "../../../utils/natus.validation.util.js";
 import { checkFileImported } from "../../../utils/check-imported.util.js";
-import { app } from "electron";
 import { processAndPersistData } from "../../data/command/session.command.js";
 
-import { parseNatusFile, isNativeAvailable } from "../../../../binding/index.js";
+import {
+    parseNatusFile,
+    parseNatusFilesBatchSimdAsync,
+    isNativeAvailable
+} from "../../../../binding/index.js";
 import Session from "../../../../persistence/dao/session.dao.js";
 
-function isTxt(filePath) {
-    return path.extname(filePath).toLowerCase() === '.txt'
+const BATCH_CHUNK_SIZE = Math.max(4, Math.min(os.cpus()?.length || 8, 12));
+
+function persistResolvedFile(resolved, filePath, imported, alreadyImported, errors) {
+    const fileName = path.basename(filePath)
+    if (resolved.json !== null) {
+        const existingSessionId =
+            Session.findSessionIdByInputFileName(resolved.inputFileName) ??
+            Session.findSessionIdByContentHash(resolved.sessionCode)
+        if (existingSessionId != null) {
+            alreadyImported.push({
+                sessionId: Number(existingSessionId),
+                fileName: resolved.inputFileName,
+            })
+            return
+        }
+        try {
+            const createdSessionId = processAndPersistData(
+                resolved.inputFileName,
+                resolved.json,
+                resolved.sessionCode
+            )
+            if (createdSessionId != null) {
+                imported.push({
+                    sessionId: Number(createdSessionId),
+                    fileName: resolved.inputFileName,
+                })
+            } else {
+                errors.push({
+                    file: fileName,
+                    reason: 'Failed to save session to database',
+                })
+            }
+        } catch (persistErr) {
+            errors.push({
+                file: fileName,
+                reason: persistErr?.message || String(persistErr),
+            })
+            console.error(`Failed to persist file ${filePath}:`, persistErr)
+        }
+    } else {
+        const existingId = resolved.sessionCode != null ? Number(resolved.sessionCode) : null
+        console.log(`File already imported, session ID: ${existingId}`)
+        alreadyImported.push({
+            sessionId: existingId,
+            fileName: resolved.inputFileName,
+        })
+    }
 }
 
-export async function readFile(inputPath, outputPath) {
+async function processFallbackFiles(filePaths, imported, alreadyImported, errors) {
+    const results = await Promise.allSettled(filePaths.map(filePath => readFile(filePath)))
+    results.forEach((result, index) => {
+        const filePath = filePaths[index]
+        const fileName = path.basename(filePath)
+        if (result.status === 'fulfilled') {
+            persistResolvedFile(result.value, filePath, imported, alreadyImported, errors)
+        } else {
+            errors.push({
+                file: fileName,
+                reason: result.reason?.message || String(result.reason),
+            })
+            console.error(`Failed to process file ${filePath}:`, result.reason)
+        }
+    })
+}
+
+export async function processTxtFiles(window, filePaths) {
+    if (!filePaths || filePaths.length === 0) {
+        return {
+            total: 0,
+            imported: [],
+            alreadyImported: [],
+            errors: [],
+            sessionIds: [],
+        }
+    }
+    try {
+        const imported = []
+        const alreadyImported = []
+        const errors = []
+
+        if (isNativeAvailable) {
+            const pendingFiles = []
+            for (const filePath of filePaths) {
+                const fileName = path.basename(filePath)
+                if (!isTxt(filePath)) {
+                    errors.push({ file: fileName, reason: 'This file extension is not supported' })
+                    continue
+                }
+                const existingId = Session.findSessionIdByInputFileName(fileName)
+                if (existingId != null) {
+                    console.log(`File already imported, session ID: ${existingId}`)
+                    alreadyImported.push({
+                        sessionId: Number(existingId),
+                        fileName,
+                    })
+                    continue
+                }
+                pendingFiles.push(filePath)
+            }
+
+            for (let offset = 0; offset < pendingFiles.length; offset += BATCH_CHUNK_SIZE) {
+                const chunk = pendingFiles.slice(offset, offset + BATCH_CHUNK_SIZE)
+                let batchResults = null
+                try {
+                    batchResults = await parseNatusFilesBatchSimdAsync(chunk, 0, false)
+                } catch (batchErr) {
+                    console.warn('Multithreaded SIMD batch parser failed, falling back to single-file reader:', batchErr)
+                    await processFallbackFiles(chunk, imported, alreadyImported, errors)
+                    continue
+                }
+
+                const fallbackQueue = []
+                for (let i = 0; i < batchResults.length; i++) {
+                    const item = batchResults[i]
+                    const filePath = item.filePath || chunk[i]
+                    const fileName = path.basename(filePath)
+
+                    if (!item.ok) {
+                        const errMsg = item.error || 'Unknown native parser error'
+                        if (errMsg.startsWith('Sample count mismatch') || errMsg === 'Not Natus data') {
+                            errors.push({ file: fileName, reason: errMsg })
+                        } else {
+                            console.warn(`SIMD native parser error on ${fileName}, falling back:`, errMsg)
+                            fallbackQueue.push(filePath)
+                        }
+                        continue
+                    }
+
+                    const parsed = item.result
+                    if (!parsed || !parsed.isNatus) {
+                        errors.push({ file: fileName, reason: 'Not Natus data' })
+                        continue
+                    }
+
+                    parsed._isNative = true
+                    persistResolvedFile(
+                        {
+                            inputFileName: fileName,
+                            json: parsed,
+                            sessionCode: parsed.contentHash,
+                        },
+                        filePath,
+                        imported,
+                        alreadyImported,
+                        errors
+                    )
+                }
+
+                if (fallbackQueue.length > 0) {
+                    await processFallbackFiles(fallbackQueue, imported, alreadyImported, errors)
+                }
+            }
+        } else {
+            await processFallbackFiles(filePaths, imported, alreadyImported, errors)
+        }
+
+        const sessionIds = [...new Set(
+            [...imported, ...alreadyImported]
+                .map(item => item.sessionId)
+                .filter(id => id != null)
+        )]
+
+        const importResult = {
+            importId: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+            total: filePaths.length,
+            imported,
+            alreadyImported,
+            errors,
+            sessionIds,
+        }
+
+        if (window && !window.isDestroyed()) {
+            window.webContents.send("sessions:updated", {
+                refresh: Date.now(),
+                importResult,
+            })
+        }
+        return importResult
+    } catch (err) {
+        console.error('Error processing files:', err)
+        return {
+            total: filePaths.length,
+            imported: [],
+            alreadyImported: [],
+            errors: [{ file: 'Import', reason: err?.message || String(err) }],
+            sessionIds: [],
+        }
+    }
+}
+
+async function readFile(inputPath) {
     if (!isTxt(inputPath)) {
         throw new Error("This file extension is not supported")
     }
@@ -43,10 +233,14 @@ export async function readFile(inputPath, outputPath) {
                 sessionCode: parsed.contentHash
             }
         } catch (e) {
+            if (e?.message?.startsWith('Sample count mismatch') || e?.message === 'Not Natus data') {
+                throw e
+            }
             console.warn('Native parser error, falling back to JS parser:', e)
         }
     }
 
+    // Fallback to JS code
     let content = await fs.readFile(inputPath, {
         encoding: 'utf-16le',
         flag: 'r'
@@ -64,7 +258,6 @@ export async function readFile(inputPath, outputPath) {
         }
     }
     const jsonParsed = parseText(content)
-    await saveJson(jsonParsed, outputPath)
     return {
         inputFileName: inputFileName,
         json: jsonParsed,
@@ -72,6 +265,9 @@ export async function readFile(inputPath, outputPath) {
     }
 }
 
+function isTxt(filePath) {
+    return path.extname(filePath).toLowerCase() === '.txt'
+}
 
 function parseValue(val) {
     if (/^-?\d+,\d+$/.test(val)) {
@@ -81,7 +277,6 @@ function parseValue(val) {
 }
 
 function parseText(text) {
-    const start = performance.now()
     text = text.replace(/\/\r?\n/g, ",");
     const lines = text.split(/\r?\n/);
     const result = {};
@@ -112,8 +307,6 @@ function parseText(text) {
             else result[key.trim()] = parseValue(value.trim());
         }
     }
-    const end = performance.now();
-    console.debug(`Time taken to execute NodeJS parseText function is ${end - start}ms.`)
     return result;
 }
 
@@ -129,113 +322,4 @@ function setDeepByName(obj, pathStr, sectionName) {
     const lastPart = sectionName;
     if (!current[lastPart]) current[lastPart] = {};
     return current[lastPart];
-}
-
-export async function processTxtFiles(window, filePaths) {
-    if (!filePaths || filePaths.length === 0) {
-        return {
-            total: 0,
-            imported: [],
-            alreadyImported: [],
-            errors: [],
-            sessionIds: [],
-        }
-    }
-    try {
-        const outputBaseDir = app.getPath('userData')
-        const outputStorageDir = path.join(outputBaseDir, 'Local Storage')
-        await fs.mkdir(outputStorageDir, { recursive: true })
-        const fileReadPromises = filePaths.map((filePath, idx) => {
-            const tempOutputPath = path.join(outputStorageDir, `temp-${path.basename(filePath)}-${Date.now()}-${idx}.json`)
-            return readFile(filePath, tempOutputPath)
-                .finally(() => {
-                    fs.rm(tempOutputPath, { force: true }).catch(console.error)
-                })
-        })
-        const results = await Promise.allSettled(fileReadPromises)
-        const imported = []
-        const alreadyImported = []
-        const errors = []
-
-        results.forEach((result, index) => {
-            const fileName = path.basename(filePaths[index])
-            if (result.status === 'fulfilled') {
-                const resolved = result.value
-                if (resolved.json !== null) {
-                    const existingSessionId =
-                        Session.findSessionIdByInputFileName(resolved.inputFileName) ??
-                        Session.findSessionIdByContentHash(resolved.sessionCode)
-                    if (existingSessionId != null) {
-                        alreadyImported.push({
-                            sessionId: Number(existingSessionId),
-                            fileName: resolved.inputFileName,
-                        })
-                    } else {
-                        const createdSessionId = processAndPersistData(
-                            resolved.inputFileName,
-                            resolved.json,
-                            resolved.sessionCode
-                        )
-                        if (createdSessionId != null) {
-                            imported.push({
-                                sessionId: Number(createdSessionId),
-                                fileName: resolved.inputFileName,
-                            })
-                        } else {
-                            errors.push({
-                                file: fileName,
-                                reason: 'Failed to save session to database',
-                            })
-                        }
-                    }
-                } else {
-                    const existingId = resolved.sessionCode != null ? Number(resolved.sessionCode) : null
-                    console.log(`File already imported, session ID: ${existingId}`)
-                    alreadyImported.push({
-                        sessionId: existingId,
-                        fileName: resolved.inputFileName,
-                    })
-                }
-            } else {
-                errors.push({
-                    file: fileName,
-                    reason: result.reason?.message || String(result.reason),
-                })
-                console.error(`Failed to process file ${filePaths[index]}:`, result.reason)
-            }
-        })
-
-        const sessionIds = [...new Set(
-            [...imported, ...alreadyImported]
-                .map(item => item.sessionId)
-                .filter(id => id != null)
-        )]
-
-        const importResult = {
-            importId: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-            total: filePaths.length,
-            imported,
-            alreadyImported,
-            errors,
-            sessionIds,
-        }
-
-        if (window && !window.isDestroyed()) {
-            window.webContents.send("sessions:updated", {
-                refresh: Date.now(),
-                importResult,
-            })
-        }
-
-        return importResult
-    } catch (err) {
-        console.error('Error processing files:', err)
-        return {
-            total: filePaths.length,
-            imported: [],
-            alreadyImported: [],
-            errors: [{ file: 'Import', reason: err?.message || String(err) }],
-            sessionIds: [],
-        }
-    }
 }

@@ -1,6 +1,7 @@
 import ExcelJS from "exceljs";
 import { persistExcelData } from "../../data/command/session.command.js";
-import { dialog } from "electron";
+import { encodeSamplesToFloat32Blob } from "../../../utils/samples-blob.util.js";
+import Session from "../../../../persistence/dao/session.dao.js";
 import path from "node:path";
 
 export async function readExcelSession(filePath) {
@@ -81,7 +82,7 @@ export async function readExcelSession(filePath) {
                 channels.push({
                     ...metadata,
                     channelNumber: channelNumber,
-                    rawSamplesUv: JSON.stringify(samples)
+                    rawSamplesUv: encodeSamplesToFloat32Blob(samples)
                 });
             }
         }
@@ -95,28 +96,73 @@ export async function readExcelSession(filePath) {
 }
 
 export async function processExcelFiles(window, filePaths) {
-    if (!filePaths || filePaths.length === 0) return
-    let successCount = 0;
+    if (!filePaths || filePaths.length === 0) {
+        return {
+            total: 0,
+            imported: [],
+            updated: [],
+            alreadyImported: [],
+            errors: [],
+            sessionIds: [],
+        };
+    }
+
+    const imported = [];
+    const updated = [];
     const errors = [];
+
     for (const filePath of filePaths) {
+        const fileName = path.basename(filePath);
         try {
             const excelData = await readExcelSession(filePath);
-            const {session, channels, annotations} = excelData
-            persistExcelData(session, channels, annotations);
-            successCount++;
+            const { session, channels, annotations } = excelData;
+            const existedBefore =
+                Session.findOneById(session.sessionId) != null ||
+                Session.findSessionIdByInputFileName(session.inputFileName) != null;
+
+            const savedSessionId = persistExcelData(session, channels, annotations);
+            const displayFileName = session.inputFileName || fileName;
+            if (savedSessionId != null) {
+                const entry = {
+                    sessionId: Number(savedSessionId),
+                    fileName: displayFileName,
+                };
+                if (existedBefore) {
+                    updated.push(entry);
+                } else {
+                    imported.push(entry);
+                }
+            } else {
+                errors.push({ file: fileName, reason: 'Failed to save session from Excel' });
+            }
         } catch (err) {
             console.error(`Error processing Excel ${filePath}:`, err);
-            errors.push({ file: path.basename(filePath), reason: err.message });
+            errors.push({ file: fileName, reason: err?.message || String(err) });
         }
     }
-    window.webContents.send("sessions:updated", { refresh: Date.now() });
-    if (errors.length > 0) {
-        dialog.showErrorBox('Import Excel Error', `Failed files:\n${errors.map(e => `${e.file}: ${e.reason}`).join('\n')}`);
-    } else if (successCount > 0) {
-        await dialog.showMessageBox(window, {
-            type: 'info',
-            title: 'Import Successful',
-            message: `Successfully updated ${successCount} session(s) from Excel.`
+
+    const sessionIds = [...new Set(
+        [...imported, ...updated]
+            .map(item => item.sessionId)
+            .filter(id => id != null)
+    )];
+
+    const importResult = {
+        importId: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        total: filePaths.length,
+        imported,
+        updated,
+        alreadyImported: [],
+        errors,
+        sessionIds,
+    };
+
+    if (window && !window.isDestroyed()) {
+        window.webContents.send("sessions:updated", {
+            refresh: Date.now(),
+            importResult,
         });
     }
+
+    return importResult;
 }

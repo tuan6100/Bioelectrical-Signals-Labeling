@@ -29,6 +29,13 @@ struct NatusParseResult {
     std::vector<ChannelData> channels;
 };
 
+struct BatchParseItem {
+    std::string filePath;
+    bool ok = false;
+    std::string error;
+    NatusParseResult result;
+};
+
 struct SignalPoint {
     double time = 0.0;
     double value = 0.0;

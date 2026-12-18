@@ -1,33 +1,35 @@
 #pragma once
+
 #include "natus_types.hpp"
+#include <cstddef>
+#include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
-#include <unordered_map>
-#include <map>
 
 namespace biosignal {
 
-struct SectionNode {
-    std::string path;
-    std::string name;
-    std::unordered_map<std::string, std::string> keyValues;
-    std::vector<SectionNode> children;
+enum class ParserBackend {
+    Scalar,
+    Simd
 };
 
+// Pure abstract interface for Natus biosignal file/text parsers.
 class NatusParser {
 public:
-    static bool isNatusSignature(const std::string& text);
-    static std::string readUtf16leFile(const std::string& filePath);
-    static NatusParseResult parseFile(const std::string& filePath);
-    static NatusParseResult parseText(std::string text, const std::string& fileName = "");
+    virtual ~NatusParser() = default;
 
-private:
-    static std::string toLower(std::string_view s);
-    static std::string trim(std::string_view s);
-    static double deriveScale(std::string_view matchedKey,
-                              const std::unordered_map<std::string, std::string>& dataObj,
-                              const std::unordered_map<std::string, std::string>& containerObj);
-    static double getUnitScale(const std::unordered_map<std::string, std::string>& obj);
+    virtual std::string_view name() const noexcept = 0;
+    virtual bool isNatusSignature(std::string_view text) const noexcept = 0;
+    virtual std::string readUtf16leFile(const std::string& filePath) const = 0;
+    virtual NatusParseResult parseFile(const std::string& filePath) const = 0;
+    virtual NatusParseResult parseText(std::string text,
+                                       const std::string& fileName = "") const = 0;
+    virtual std::vector<BatchParseItem> parseFilesParallel(const std::vector<std::string>& filePaths,
+                                                           size_t maxThreads = 0) const = 0;
 };
+
+// Factory for dynamic binding managed by smart pointers.
+std::unique_ptr<NatusParser> createNatusParser(ParserBackend backend);
 
 } // namespace biosignal

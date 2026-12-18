@@ -2,6 +2,7 @@ import { BrowserWindow, dialog } from "electron"
 import asTransaction from "../../../../persistence/transaction/index.js"
 import { findKeyValue } from "../../../utils/json.util.js"
 import { extractChannelsFromJson } from "../../../utils/channel.util.js"
+import { encodeSamplesToFloat32Blob } from "../../../utils/samples-blob.util.js"
 import Channel from "../../../../persistence/dao/channel.dao.js"
 import Session from "../../../../persistence/dao/session.dao.js"
 import Patient from "../../../../persistence/dao/patient.dao.js"
@@ -35,7 +36,7 @@ export function processAndPersistData(inputFileName, data, contentHash) {
                     existingSessionId,
                     c.channelNumber,
                     c.dataType,
-                    c.rawSamplesJson,
+                    c.samplesFloat32Buffer ?? encodeSamplesToFloat32Blob(c.samples),
                     c.samplingFrequencyKhz,
                     c.subsampledKhz,
                     c.durationMs
@@ -50,7 +51,7 @@ export function processAndPersistData(inputFileName, data, contentHash) {
                 sessionId,
                 c.channelNumber,
                 c.dataType,
-                c.rawSamplesJson,
+                c.samplesFloat32Buffer ?? encodeSamplesToFloat32Blob(c.samples),
                 c.samplingFrequencyKhz,
                 c.subsampledKhz,
                 c.durationMs
@@ -142,20 +143,26 @@ export function updateSessionStatus(sessionId, status) {
         if (!validStatuses.includes(status)) {
             throw new Error(`Invalid session status: ${status}`)
         }
-        if (['DOCTOR_COMPLETED', 'STUDENT_COMPLETED'].includes(status)) {
+        const currentSession = Session.findOneById(sessionId)
+        if (!currentSession) {
+            throw new Error(`Session with ID ${sessionId} not found`)
+        }
+        const isInDoubleCheckWorkflow = ['REQUEST_DOUBLE_CHECK', 'WAIT_FOR_DOUBLE_CHECK'].includes(currentSession.status)
+        if (['DOCTOR_COMPLETED', 'STUDENT_COMPLETED'].includes(status) && isInDoubleCheckWorkflow) {
             const pendingCount = Channel.countPendingDoubleCheck(sessionId)
             if (pendingCount > 0) {
                 throw new Error(`Cannot complete session. There are ${pendingCount} channels pending double check.`)
             }
         }
-        const currentSession = Session.findOneById(sessionId)
-        if (!currentSession) {
-            throw new Error(`Session with ID ${sessionId} not found`)
-        }
         if (['IN_PROGRESS', 'STUDENT_COMPLETED', 'DOCTOR_COMPLETED'].includes(currentSession.status) && status === 'NEW') {
             throw new Error(`Cannot change status of a completed/in-progress session to ${status}`)
         }
 
+        if (status === 'DOCTOR_COMPLETED' && !isInDoubleCheckWorkflow) {
+            Channel.updateDoubleCheckedBySessionId(sessionId, null)
+        } else if (status === 'REQUEST_DOUBLE_CHECK') {
+            Channel.updateDoubleCheckedBySessionId(sessionId, 0)
+        }
         Session.update(sessionId, { status: status })
         notifySessionUpdate(sessionId)
     })()
@@ -182,11 +189,20 @@ export function persistExcelData(session, channels, annotations) {
         const foundById = Session.findOneById(sessionId)?.sessionId
         const foundFyInputFileName = Session.findSessionIdByInputFileName(inputFileName)
         sessionId = foundById != null? foundById: foundFyInputFileName != null? foundFyInputFileName: null
+        const initialDoubleChecked =
+            targetStatus === 'WAIT_FOR_DOUBLE_CHECK' || targetStatus === 'REQUEST_DOUBLE_CHECK'
+                ? 0
+                : targetStatus === 'DOCTOR_COMPLETED'
+                    ? 1
+                    : null
         if (sessionId != null) {
             Session.update(sessionId, {
                 status: targetStatus,
                 updated_at: session.updatedAt
             })
+            if (initialDoubleChecked !== null) {
+                Channel.updateDoubleCheckedBySessionId(sessionId, initialDoubleChecked)
+            }
         } else {
             sessionId = session.sessionId
             let patient = Patient.findOneById(session.patientId)
@@ -216,22 +232,21 @@ export function persistExcelData(session, channels, annotations) {
                     durationMs: ch.durationMs
                 }))
                 for (const ch of channelEntities) {
-                    new Channel(
+                    const stmt = Channel.db.prepare(`
+                        INSERT OR REPLACE INTO channels (channel_id, session_id, channel_number, data_type, raw_samples_uv, sampling_frequency_khz, subsampled_khz, duration_ms, double_checked)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     `)
+                    stmt.run(
                         ch.channelId,
                         ch.sessionId,
                         ch.channelNumber,
                         ch.dataType,
-                        ch.rawSamplesUv,
+                        encodeSamplesToFloat32Blob(ch.rawSamplesUv),
                         ch.samplingFrequencyKhz,
                         ch.subsampledKhz,
                         ch.durationMs,
-                        null
+                        initialDoubleChecked
                     )
-                    const stmt = Channel.db.prepare(`
-                        INSERT OR REPLACE INTO channels (channel_id, session_id, channel_number, raw_samples_uv, sampling_frequency_khz, subsampled_khz, duration_ms)
-                        VALUES (?, ?, ?, ?, ?, ?, ?)
-                     `)
-                    stmt.run(ch.channelId, ch.sessionId, ch.channelNumber, ch.rawSamplesUv, ch.samplingFrequencyKhz, ch.subsampledKhz, ch.durationMs)
                 }
             }
         }
@@ -273,7 +288,7 @@ export function enableDoubleCheckMode(channelId) {
     asTransaction(() => {
         const sessionId = Channel.findSessionIdByChannelId(channelId)
         Session.update(sessionId, { status: 'REQUEST_DOUBLE_CHECK' })
-        Channel.updateDoubleChecked(channelId, 0)
+        Channel.updateDoubleCheckedBySessionId(sessionId, 0)
         notifySessionUpdate(sessionId)
     })()
 }
@@ -282,7 +297,7 @@ export function disableDoubleCheckMode(channelId) {
     asTransaction(() => {
         const sessionId = Channel.findSessionIdByChannelId(channelId)
         Session.update(sessionId, { status: 'IN_PROGRESS' })
-        Channel.updateDoubleChecked(channelId, null)
+        Channel.updateDoubleCheckedBySessionId(sessionId, null)
         notifySessionUpdate(sessionId)
     })()
 }
@@ -292,6 +307,11 @@ export function setChannelDoubleChecked(sessionId, channelId, isChecked) {
         Channel.updateDoubleChecked(channelId, isChecked ? 1 : 0)
         if (isChecked && Channel.countPendingDoubleCheck(sessionId) === 0) {
             Session.update(sessionId, { status: 'DOCTOR_COMPLETED' })
+        } else if (!isChecked) {
+            const currentSession = Session.findOneById(sessionId)
+            if (currentSession && currentSession.status === 'DOCTOR_COMPLETED') {
+                Session.update(sessionId, { status: 'WAIT_FOR_DOUBLE_CHECK' })
+            }
         }
         notifySessionUpdate(sessionId)
     })()

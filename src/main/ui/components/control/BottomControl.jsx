@@ -6,7 +6,13 @@ import {
     fetchSetChannelDoubleChecked, fetchDisableDoubleCheck
 } from "../../api/index.js"
 
-export default function BottomControl({ session, channelId, channelDoubleChecked, hasPendingRevisions }) {
+export default function BottomControl({
+    session,
+    channelId,
+    channelDoubleChecked,
+    hasDoubleCheckChannels = false,
+    hasPendingRevisions
+}) {
     const { sessionId } = session
     const [currentStatus, setCurrentStatus] = useState(session.sessionStatus)
     const [isCompleted, setIsCompleted] = useState(false)
@@ -14,7 +20,10 @@ export default function BottomControl({ session, channelId, channelDoubleChecked
     const [isProcessing, setIsProcessing] = useState(false)
 
     const [viewMode] = useState(() => {
-        if (['WAIT_FOR_DOUBLE_CHECK', 'DOCTOR_COMPLETED'].includes(session.sessionStatus)) {
+        if (
+            session.sessionStatus === 'WAIT_FOR_DOUBLE_CHECK' ||
+            (session.sessionStatus === 'DOCTOR_COMPLETED' && hasDoubleCheckChannels)
+        ) {
             return 'DOCTOR';
         }
         return 'STUDENT';
@@ -68,7 +77,7 @@ export default function BottomControl({ session, channelId, channelDoubleChecked
                 if (isRevisionState) {
                     newStatus = checked ? 'REQUEST_DOUBLE_CHECK' : 'NEEDS_REVISION';
                 } else {
-                    newStatus = checked ? 'STUDENT_COMPLETED' : 'IN_PROGRESS';
+                    newStatus = checked ? 'DOCTOR_COMPLETED' : 'IN_PROGRESS';
                 }
             }
 

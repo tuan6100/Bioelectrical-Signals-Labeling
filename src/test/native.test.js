@@ -1,9 +1,12 @@
 import { expect } from 'chai';
 import sinon from 'sinon';
 import { createRequire } from 'node:module';
-import { writeFileSync, mkdirSync, rmSync } from 'node:fs';
+import { writeFileSync, mkdirSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import Database from 'better-sqlite3';
+import { migrate123to124 } from '../main/app/persistence/migrations/123-to-124.js';
+import { decodeSamplesFromStorage, encodeSamplesToFloat32Blob } from '../main/app/domain/utils/samples-blob.util.js';
 
 const require = createRequire(import.meta.url);
 const native = require('../../build/Release/biosignal_native.node');
@@ -196,6 +199,430 @@ Sweep Data(µV)<3>=1, 2, 3
             });
         } finally {
             rmSync(tempDir, { recursive: true, force: true });
+        }
+    });
+
+    it('parses double-space Sweep  Data in Trace Data with One ADC unit scaling and exact time steps', () => {
+        const mockNatusText = `
+; Viking v.22.4.1.123 - © 2020 Natus
+[1 - Patient Details]
+Patient ID=260811040
+First Name=Test Patient
+Gender=Female
+
+[1.1.18 - Test Details]
+Test=Needle EMG
+
+[1.1.18.1.2.2 - Store Data]
+Channel Number=1
+One ADC unit (µV)=0.006107
+Averaged Data<4>=300,200,350,100
+Sampling Frequency(kHz)=48.000000
+Subsampled(kHz)=19.200000
+
+[1.1.18.1.2.3 - Sweep  Data]
+Channel Number=1
+
+[1.1.18.1.2.3.1 - Trace Data]
+One ADC unit (µV)=0.305344
+Sweep  Data<3>=6,4,7
+Sampling Frequency(kHz)=48.000000
+Subsampled(kHz)=19.200000
+
+[1.1.18.1.2.3.2 - Trace Data]
+One ADC unit (µV)=0.305344
+Sweep  Data<3>=-10,0,20
+Sampling Frequency(kHz)=48.000000
+Subsampled(kHz)=19.200000
+`;
+        const parsed = native.parseNatusText(mockNatusText, 'trace_double_space.txt');
+        const averaged = parsed.channels.find(c => c.dataType === 'Averaged Data');
+        const trace = parsed.channels.find(c => c.dataType === 'Trace Data');
+
+        expect(averaged, 'Store Data should be extracted as Averaged Data').to.exist;
+        expect(trace, 'Trace Data sections with double-space "Sweep  Data" key must be extracted').to.exist;
+        expect(trace.samples.length, 'Trace Data should combine both 3-sample sweeps into 6 samples').to.equal(6);
+        expect(trace.samples[0], 'V[0] should equal 6 * 0.305344').to.be.closeTo(1.832064, 1e-6);
+        expect(trace.samples[3], 'V[3] should equal -10 * 0.305344').to.be.closeTo(-3.05344, 1e-6);
+        expect(trace.subsampledKhz, 'Trace Data subsampledKhz should be 19.2 kHz').to.equal(19.2);
+        expect(trace.durationMs, 'Trace Data durationMs should equal 6 / 19.2 ms').to.be.closeTo(6 / 19.2, 1e-6);
+
+        const points = native.buildSignalPoints(trace.samples, trace.subsampledKhz * 1000, trace.durationMs);
+        expect(points, 'buildSignalPoints should produce 6 time-value points').to.have.lengthOf(6);
+        expect(points[0].time, 't[0] should be 0 ms').to.equal(0);
+        expect(points[1].time, 't[1] should be round3(1000 / 19200) = 0.052 ms').to.equal(0.052);
+        expect(points[2].time, 't[2] should be round3(2 * 1000 / 19200) = 0.104 ms').to.equal(0.104);
+        expect(points[0].value, 'Signal chart value should negate V[0] for clinical polarity').to.be.closeTo(-1.832064, 1e-6);
+    });
+
+    it('parses comma-decimal (mV)<N> samples without doubling sample count', () => {
+        const mockNatusText = `
+; Viking v.22.4 - © 2020 Natus
+[1 - Patient Details]
+Patient ID=2512171874
+First Name=Locale Test
+Gender=Male
+
+[1.1.25 - Test Details]
+Test=Needle EMG
+
+[1.1.25.1.2.3 - Sweep  Data]
+Channel Number=1
+
+[1.1.25.1.2.3.1 - Trace Data]
+Sweep  Data(mV)<5>=0,02,-0,35,-4,16,-0,00,1,25
+Sampling Frequency(kHz)=48,000000
+Subsampled(kHz)=19,200000
+`;
+        const parsed = native.parseNatusText(mockNatusText, 'comma_decimal_mv.txt');
+        const trace = parsed.channels.find(c => c.dataType === 'Trace Data');
+
+        expect(trace, 'Trace Data with comma-decimal (mV) values should be extracted').to.exist;
+        expect(trace.samples.length, 'Declared <5> comma-decimal samples must parse into exactly 5 samples').to.equal(5);
+        expect(Array.from(trace.samples), 'mV comma-decimal values must convert to µV (* 1000)').to.deep.equal([20, -350, -4160, 0, 1250]);
+    });
+
+    it('reads sample counts equal to Subsampled(kHz) * Sweep Duration(ms)', () => {
+        const subsampledKhz = 19.2;
+        const sweepDurationMs = 100;
+        const expectedPerSweep = Math.round(subsampledKhz * sweepDurationMs); // 1920
+
+        const rawAdcSweep = Array.from({ length: expectedPerSweep }, (_, i) => (i % 200) - 100).join(',');
+        const commaDecimalSweep = Array.from(
+            { length: expectedPerSweep },
+            (_, i) => (((i % 100) - 50) / 100).toFixed(2).replace('.', ',')
+        ).join(',');
+
+        const rawAdcNatus = `
+; Viking v.22.4.1.123 - © 2020 Natus
+[1 - Patient Details]
+Patient ID=TEST-COUNT-1
+First Name=Sample Count Test
+Gender=Female
+
+[1.1.1 - Test Details]
+Test=Needle EMG
+
+[1.1.1.1.1 - Store Data]
+Channel Number=1
+One ADC unit (µV)=0.006107
+Averaged Data<${expectedPerSweep}>=${rawAdcSweep}
+Sampling Frequency(kHz)=48.000000
+Subsampled(kHz)=${subsampledKhz.toFixed(6)}
+Sweep Duration(ms)=${sweepDurationMs}
+
+[1.1.1.1.2 - Sweep  Data]
+Channel Number=1
+
+[1.1.1.1.2.1 - Trace Data]
+One ADC unit (µV)=0.305344
+Sweep  Data<${expectedPerSweep}>=${rawAdcSweep}
+Sampling Frequency(kHz)=48.000000
+Subsampled(kHz)=${subsampledKhz.toFixed(6)}
+Sweep Duration(ms)=${sweepDurationMs}
+
+[1.1.1.1.2.2 - Trace Data]
+One ADC unit (µV)=0.305344
+Sweep  Data<${expectedPerSweep}>=${rawAdcSweep}
+Sampling Frequency(kHz)=48.000000
+Subsampled(kHz)=${subsampledKhz.toFixed(6)}
+Sweep Duration(ms)=${sweepDurationMs}
+`;
+
+        const parsedRaw = native.parseNatusText(rawAdcNatus, 'count_check_raw.txt');
+        const averaged = parsedRaw.channels.find(c => c.dataType === 'Averaged Data');
+        const trace = parsedRaw.channels.find(c => c.dataType === 'Trace Data');
+
+        expect(averaged, 'Averaged Data channel should exist').to.exist;
+        expect(
+            averaged.samples.length,
+            `Averaged Data sample count should equal Subsampled(${averaged.subsampledKhz}) * Sweep Duration(${averaged.durationMs})`
+        ).to.equal(Math.round(averaged.subsampledKhz * averaged.durationMs));
+        expect(
+            averaged.samples.length,
+            `Averaged Data sample count should equal ${expectedPerSweep}`
+        ).to.equal(expectedPerSweep);
+
+        expect(trace, 'Trace Data channel should exist').to.exist;
+        expect(
+            trace.samples.length,
+            `Combined Trace Data sample count should equal Subsampled(${trace.subsampledKhz}) * Total Duration(${trace.durationMs})`
+        ).to.equal(Math.round(trace.subsampledKhz * trace.durationMs));
+        expect(
+            trace.samples.length,
+            `Combined 2-sweep Trace Data sample count should equal 2 * Subsampled * Sweep Duration (${expectedPerSweep * 2})`
+        ).to.equal(expectedPerSweep * 2);
+
+        const commaDecimalNatus = `
+; Viking v.22.4 - © 2020 Natus
+[1 - Patient Details]
+Patient ID=TEST-COUNT-2
+First Name=Comma Decimal Count Test
+Gender=Male
+
+[1.1.1 - Test Details]
+Test=Needle EMG
+
+[1.1.1.1.2 - Sweep  Data]
+Channel Number=1
+
+[1.1.1.1.2.1 - Trace Data]
+Sweep  Data(mV)<${expectedPerSweep}>=${commaDecimalSweep}
+Sampling Frequency(kHz)=48,000000
+Subsampled(kHz)=19,200000
+Sweep Duration(ms)=${sweepDurationMs}
+`;
+        const parsedComma = native.parseNatusText(commaDecimalNatus, 'count_check_comma.txt');
+        const commaTrace = parsedComma.channels.find(c => c.dataType === 'Trace Data');
+
+        expect(commaTrace, 'Comma-decimal Trace Data channel should exist').to.exist;
+        expect(
+            commaTrace.samples.length,
+            `Comma-decimal Trace Data sample count should equal Subsampled(${commaTrace.subsampledKhz}) * Sweep Duration(${sweepDurationMs})`
+        ).to.equal(Math.round(commaTrace.subsampledKhz * sweepDurationMs));
+    });
+
+    it('throws when Trace Data or Store Data sample count does not equal Subsampled * Sweep Duration', () => {
+        const mismatchedTrace = `
+; Viking v.22.4 - © 2020 Natus
+[1 - Patient Details]
+Patient ID=TEST-MISMATCH-1
+First Name=Mismatch Test
+Gender=Female
+
+[1.1.1 - Test Details]
+Test=Needle EMG
+
+[1.1.1.1.2 - Sweep  Data]
+Channel Number=1
+
+[1.1.1.1.2.1 - Trace Data]
+One ADC unit (µV)=0.305344
+Sweep  Data<1920>=1,2,3,4,5
+Sampling Frequency(kHz)=48.000000
+Subsampled(kHz)=19.200000
+Sweep Duration(ms)=100
+`;
+        expect(
+            () => native.parseNatusText(mismatchedTrace, 'mismatch_trace.txt'),
+            'Trace Data with 5 samples when Subsampled(19.2) * Sweep Duration(100) = 1920 must throw'
+        ).to.throw(/Sample count mismatch in Trace Data: read 5 samples, expected 1920/);
+
+        const mismatchedStore = `
+; Viking v.22.4 - © 2020 Natus
+[1 - Patient Details]
+Patient ID=TEST-MISMATCH-2
+First Name=Mismatch Store Test
+Gender=Male
+
+[1.1.1 - Test Details]
+Test=Needle EMG
+
+[1.1.1.1.1 - Store Data]
+Channel Number=1
+One ADC unit (µV)=0.006107
+Averaged Data<1920>=10,20,30
+Sampling Frequency(kHz)=48.000000
+Subsampled(kHz)=19.200000
+Sweep Duration(ms)=100
+`;
+        expect(
+            () => native.parseNatusText(mismatchedStore, 'mismatch_store.txt'),
+            'Store Data with 3 samples when Subsampled(19.2) * Sweep Duration(100) = 1920 must throw'
+        ).to.throw(/Sample count mismatch in Store Data: read 3 samples, expected 1920/);
+    });
+
+    it('SIMD extension matches original parser output and supports async multithreaded batch import', async function () {
+        this.timeout(15000);
+        expect(native.calculateCRC32Simd('hello world'), 'SIMD Slicing-by-8 CRC32 must match standard CRC32')
+            .to.equal(native.calculateCRC32('hello world'));
+
+        const subsampledKhz = 19.2;
+        const sweepDurationMs = 100;
+        const expectedPerSweep = Math.round(subsampledKhz * sweepDurationMs);
+        const rawSweep = Array.from({ length: expectedPerSweep }, (_, i) => (i % 100) - 50).join(',');
+        const commaSweep = Array.from(
+            { length: expectedPerSweep },
+            (_, i) => (((i % 80) - 40) / 100).toFixed(2).replace('.', ',')
+        ).join(',');
+
+        const tempDir = join(tmpdir(), `biosignal_simd_batch_${Date.now()}_Xử_lý`);
+        mkdirSync(tempDir, { recursive: true });
+        try {
+            const files = [];
+            for (let i = 0; i < 6; i++) {
+                const useComma = i % 2 === 1;
+                const content = `; Viking v.22.4 - © 2020 Natus
+[1 - Patient Details]
+Patient ID=SIMD-${i}
+First Name=Simd User ${i}
+Gender=${i % 2 === 0 ? 'Male' : 'Female'}
+
+[1.1.1 - Test Details]
+Test=Needle EMG
+
+[1.1.1.1.2 - Sweep  Data]
+Channel Number=1
+
+[1.1.1.1.2.1 - Trace Data]
+${useComma ? `Sweep  Data(mV)<${expectedPerSweep}>=${commaSweep}` : `One ADC unit (µV)=0.305344\nSweep  Data<${expectedPerSweep}>=${rawSweep}`}
+Sampling Frequency(kHz)=${useComma ? '48,000000' : '48.000000'}
+Subsampled(kHz)=${useComma ? '19,200000' : '19.200000'}
+Sweep Duration(ms)=${sweepDurationMs}
+
+[1.1.1.1.5.1.1 - LivePlay Data]
+Channel Number=1
+LivePlay Data<480>=1,2,3,4,5,6
+`;
+                const fp = join(tempDir, `simd_test_${i}.txt`);
+                writeFileSync(fp, Buffer.concat([Buffer.from([0xFF, 0xFE]), Buffer.from(content, 'utf16le')]));
+                files.push(fp);
+            }
+
+            const batchResults = await native.parseNatusFilesBatchSimdAsync(files, 0, true);
+            expect(batchResults, 'Batch SIMD parse should return one entry per file').to.have.lengthOf(files.length);
+
+            for (let i = 0; i < files.length; i++) {
+                const orig = native.parseNatusFile(files[i]);
+                const simdSingle = native.parseNatusFileSimd(files[i], true);
+                const simdBatch = batchResults[i];
+
+                expect(simdBatch.ok, `Batch item ${i} should succeed: ${simdBatch.error}`).to.be.true;
+                expect(simdSingle.contentHash, `File ${i}: SIMD CRC32 hash must match original`).to.equal(orig.contentHash);
+                expect(simdBatch.result.contentHash, `File ${i}: batch SIMD hash must match original`).to.equal(orig.contentHash);
+                expect(simdSingle.metadata, `File ${i}: SIMD metadata must match original`).to.deep.equal(orig.metadata);
+                expect(simdSingle.channels.length, `File ${i}: SIMD channel count must match original`).to.equal(orig.channels.length);
+                expect(
+                    Array.from(simdSingle.channels[0].samples),
+                    `File ${i}: SIMD samples must match original exactly`
+                ).to.deep.equal(Array.from(orig.channels[0].samples));
+                expect(
+                    Buffer.isBuffer(simdBatch.result.channels[0].samplesFloat32Buffer),
+                    `File ${i}: batch SIMD channel must emit samplesFloat32Buffer Buffer`
+                ).to.be.true;
+                expect(
+                    simdBatch.result.channels[0].samplesFloat32Buffer.equals(simdSingle.channels[0].samplesFloat32Buffer),
+                    `File ${i}: batch SIMD samplesFloat32Buffer must match single-threaded SIMD byte-for-byte`
+                ).to.be.true;
+                expect(
+                    simdBatch.result.channels[0].rawSamplesJson,
+                    `File ${i}: unnecessary rawSamplesJson should no longer be emitted`
+                ).to.be.undefined;
+            }
+        } finally {
+            rmSync(tempDir, { recursive: true, force: true });
+        }
+    });
+
+    it('migrates SQLite v123 JSON TEXT channels to v124 Float32 BLOB without data loss and supports native buildSignalPoints', () => {
+        const tempDir = join(tmpdir(), `biosignal_mig124_${Date.now()}`);
+        const dbPath = join(tempDir, 'mig-test.db');
+        mkdirSync(tempDir, { recursive: true });
+
+        let db = null;
+        try {
+            db = new Database(dbPath);
+            db.pragma('foreign_keys = ON');
+            db.getVersion = () => parseInt(db.pragma('user_version', { simple: true }), 10);
+            db.setVersion = (v) => db.pragma(`user_version = ${v}`);
+            db.setVersion(123);
+
+            db.exec(`
+                CREATE TABLE patients (
+                    patient_id TEXT PRIMARY KEY NOT NULL,
+                    first_name TEXT,
+                    gender TEXT CHECK (gender IN ('M', 'F', 'U'))
+                );
+                CREATE TABLE sessions (
+                    session_id INTEGER PRIMARY KEY NOT NULL,
+                    patient_id TEXT NOT NULL,
+                    measurement_type TEXT DEFAULT 'UNKNOWN',
+                    start_time TEXT NOT NULL,
+                    end_time TEXT NOT NULL,
+                    status TEXT DEFAULT 'NEW',
+                    input_file_name TEXT,
+                    content_hash TEXT UNIQUE,
+                    updated_at TEXT,
+                    exported INTEGER DEFAULT 0,
+                    FOREIGN KEY (patient_id) REFERENCES patients(patient_id) ON DELETE CASCADE
+                );
+                CREATE TABLE channels (
+                    channel_id INTEGER PRIMARY KEY NOT NULL,
+                    session_id INTEGER NOT NULL,
+                    channel_number INTEGER NOT NULL,
+                    data_type TEXT,
+                    raw_samples_uv TEXT NOT NULL,
+                    sampling_frequency_khz REAL,
+                    subsampled_khz REAL,
+                    duration_ms REAL,
+                    double_checked INTEGER DEFAULT 0,
+                    FOREIGN KEY (session_id) REFERENCES sessions(session_id) ON DELETE CASCADE
+                );
+                CREATE TABLE labels (
+                    label_id INTEGER PRIMARY KEY NOT NULL,
+                    name TEXT NOT NULL UNIQUE
+                );
+                CREATE TABLE annotations (
+                    annotation_id INTEGER PRIMARY KEY NOT NULL,
+                    channel_id INTEGER NOT NULL,
+                    label_id INTEGER NOT NULL,
+                    start_time_ms REAL NOT NULL,
+                    end_time_ms REAL NOT NULL,
+                    note TEXT,
+                    needs_revision INTEGER DEFAULT 0,
+                    FOREIGN KEY (channel_id) REFERENCES channels(channel_id) ON DELETE CASCADE,
+                    FOREIGN KEY (label_id) REFERENCES labels(label_id)
+                );
+            `);
+
+            const sampleCount = 19200;
+            const originalSamples = Array.from({ length: sampleCount }, (_, i) => Number((((i % 400) - 200) * 0.305344).toFixed(6)));
+            db.prepare('INSERT INTO patients VALUES (?, ?, ?)').run('P1', 'Alice', 'F');
+            db.prepare('INSERT INTO sessions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').run(
+                1, 'P1', 'EMG', '08:00', '08:05', 'NEW', 'sample.txt', 'abcd1234', '2026-01-01', 0
+            );
+            db.prepare('INSERT INTO channels VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)').run(
+                10, 1, 1, 'Trace Data', JSON.stringify(originalSamples), 48.0, 19.2, 1000.0, 0
+            );
+            db.prepare('INSERT INTO labels VALUES (?, ?)').run(1, 'Normal');
+            db.prepare('INSERT INTO annotations VALUES (?, ?, ?, ?, ?, ?, ?)').run(
+                100, 10, 1, 10.5, 55.2, 'keep me', 0
+            );
+
+            db.exec('PRAGMA wal_checkpoint(TRUNCATE); VACUUM;');
+            const sizeBefore = statSync(dbPath).size;
+
+            migrate123to124(db);
+
+            const sizeAfter = statSync(dbPath).size;
+            expect(db.getVersion(), 'DB user_version should be updated to 124 after migration').to.equal(124);
+
+            const migratedCh = db.prepare('SELECT * FROM channels WHERE channel_id = 10').get();
+            expect(migratedCh, 'Channel row 10 must be preserved after migration').to.exist;
+            expect(Buffer.isBuffer(migratedCh.raw_samples_uv), 'Migrated raw_samples_uv must be a binary Buffer (BLOB)').to.be.true;
+            expect(migratedCh.raw_samples_uv.byteLength, 'Float32 BLOB byteLength must equal sampleCount * 4').to.equal(sampleCount * 4);
+            expect(sizeAfter, 'SQLite DB size should shrink after migrating JSON TEXT to Float32 BLOB + VACUUM').to.be.lessThan(sizeBefore);
+
+            const decoded = decodeSamplesFromStorage(migratedCh.raw_samples_uv);
+            expect(decoded.length, 'Decoded Float32 sample count must match original count').to.equal(sampleCount);
+            for (let i = 0; i < 100; i++) {
+                expect(decoded[i], `Sample ${i} must match within Float32 precision`).to.be.closeTo(originalSamples[i], 1e-4);
+            }
+
+            const preservedAnn = db.prepare('SELECT * FROM annotations WHERE annotation_id = 100').get();
+            expect(preservedAnn, 'Existing annotations referencing channel_id must remain intact').to.exist;
+            expect(preservedAnn.note, 'Annotation note must be unchanged').to.equal('keep me');
+
+            const points = native.buildSignalPoints(migratedCh.raw_samples_uv, 19200, 1000);
+            expect(points.length, 'native.buildSignalPoints must accept Float32 BLOB directly').to.equal(sampleCount);
+            expect(points[0].value, 'First signal point value must equal negated Float32 sample').to.be.closeTo(-originalSamples[0], 1e-4);
+
+            // Codec round-trip sanity check
+            const reencoded = encodeSamplesToFloat32Blob(decoded);
+            expect(reencoded.equals(migratedCh.raw_samples_uv), 'Re-encoding decoded Float32Array must produce identical bytes').to.be.true;
+        } finally {
+            if (db && db.open) db.close();
+            rmSync(tempDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
         }
     });
 });
