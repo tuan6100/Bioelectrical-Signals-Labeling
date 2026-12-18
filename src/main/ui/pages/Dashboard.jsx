@@ -70,9 +70,10 @@ export default function Dashboard() {
     const applyImportResult = useCallback((result) => {
         if (!result || result.canceled) return;
         const imported = Array.isArray(result.imported) ? result.imported : [];
+        const updated = Array.isArray(result.updated) ? result.updated : [];
         const alreadyImported = Array.isArray(result.alreadyImported) ? result.alreadyImported : [];
         const errors = Array.isArray(result.errors) ? result.errors : [];
-        if (imported.length === 0 && alreadyImported.length === 0 && errors.length === 0) {
+        if (imported.length === 0 && updated.length === 0 && alreadyImported.length === 0 && errors.length === 0) {
             return;
         }
         if (result.importId && lastHandledImportIdRef.current === result.importId) {
@@ -88,6 +89,11 @@ export default function Dashboard() {
                 nextHighlights[String(item.sessionId)] = 'existing';
             }
         });
+        updated.forEach((item) => {
+            if (item?.sessionId != null) {
+                nextHighlights[String(item.sessionId)] = 'updated';
+            }
+        });
         imported.forEach((item) => {
             if (item?.sessionId != null) {
                 nextHighlights[String(item.sessionId)] = 'imported';
@@ -96,12 +102,14 @@ export default function Dashboard() {
 
         const primaryId =
             imported.find((item) => item?.sessionId != null)?.sessionId ??
+            updated.find((item) => item?.sessionId != null)?.sessionId ??
             alreadyImported.find((item) => item?.sessionId != null)?.sessionId ??
             null;
 
         setImportNotice({
-            total: result.total ?? (imported.length + alreadyImported.length + errors.length),
+            total: result.total ?? (imported.length + updated.length + alreadyImported.length + errors.length),
             imported,
+            updated,
             alreadyImported,
             errors,
         });
@@ -215,21 +223,23 @@ export default function Dashboard() {
     const renderImportNotice = () => {
         if (!importNotice) return null;
 
-        const { imported, alreadyImported, errors } = importNotice;
+        const { imported = [], updated = [], alreadyImported = [], errors = [] } = importNotice;
         const summaryParts = [];
         if (imported.length > 0) summaryParts.push(`Imported ${imported.length} file(s)`);
+        if (updated.length > 0) summaryParts.push(`Updated ${updated.length} session(s)`);
         if (alreadyImported.length > 0) summaryParts.push(`${alreadyImported.length} already imported`);
         if (errors.length > 0) summaryParts.push(`${errors.length} failed`);
 
         let variant = 'success';
-        if (errors.length > 0 && imported.length === 0 && alreadyImported.length === 0) {
+        if (errors.length > 0 && imported.length === 0 && updated.length === 0 && alreadyImported.length === 0) {
             variant = 'error';
-        } else if (errors.length > 0 || (imported.length === 0 && alreadyImported.length > 0)) {
+        } else if (errors.length > 0 || (imported.length === 0 && updated.length === 0 && alreadyImported.length > 0)) {
             variant = 'warning';
         }
 
         const locateItems = [
             ...imported.map((item) => ({ ...item, type: 'imported' })),
+            ...updated.map((item) => ({ ...item, type: 'updated' })),
             ...alreadyImported.map((item) => ({ ...item, type: 'existing' })),
         ].filter((item) => item.sessionId != null);
 
