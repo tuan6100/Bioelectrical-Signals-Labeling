@@ -3,7 +3,6 @@ import path from 'node:path';
 
 const src = path.resolve('build/Release/biosignal_native.node');
 const targets = [
-    path.resolve('src/main/app/native/bin'),
     path.resolve('src/main/app/binding/bin')
 ];
 
