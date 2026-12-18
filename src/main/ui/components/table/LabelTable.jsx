@@ -56,6 +56,7 @@ const LabelTable = ({ channelId, annotations, samples, sessionStatus, loading = 
     const [allLabels, setAllLabels] = useState([])
     const [labelsLoading, setLabelsLoading] = useState(false)
     const [activeDropdown, setActiveDropdown] = useState(null)
+    const [dropdownShowAll, setDropdownShowAll] = useState(false)
     const dropdownRef = useRef(null)
     const [dropdownPosition, setDropdownPosition] = useState({ top: 0, left: 0, width: 0 })
     const [highlightedIndex, setHighlightedIndex] = useState(-1)
@@ -219,8 +220,10 @@ const LabelTable = ({ channelId, annotations, samples, sessionStatus, loading = 
 
     useEffect(() => {
         const handleClickOutside = (event) => {
+            if (event.target?.closest?.('.custom-select-btn')) return
             if (dropdownRef.current && !dropdownRef.current.contains(event.target)) {
                 setActiveDropdown(null)
+                setDropdownShowAll(false)
             }
         }
         document.addEventListener("mousedown", handleClickOutside)
@@ -232,9 +235,10 @@ const LabelTable = ({ channelId, annotations, samples, sessionStatus, loading = 
         e.stopPropagation()
         if (activeDropdown === id) {
             setActiveDropdown(null)
+            setDropdownShowAll(false)
         } else {
-            if(allLabels.length === 0) await handleReload()
-            const wrapper = e.target.closest('.custom-select-wrapper')
+            if (allLabels.length === 0) await handleReload()
+            const wrapper = e.currentTarget.closest('.custom-select-wrapper')
             if (wrapper) {
                 const rect = wrapper.getBoundingClientRect()
                 setDropdownPosition({
@@ -243,6 +247,8 @@ const LabelTable = ({ channelId, annotations, samples, sessionStatus, loading = 
                     width: rect.width
                 })
             }
+            setHighlightedIndex(-1)
+            setDropdownShowAll(true)
             setActiveDropdown(id)
         }
     }
@@ -256,6 +262,7 @@ const LabelTable = ({ channelId, annotations, samples, sessionStatus, loading = 
         }
 
         setHighlightedIndex(-1)
+        setDropdownShowAll(false)
 
         if (activeDropdown !== id) {
             const wrapper = e.target.closest('.custom-select-wrapper')
@@ -278,6 +285,7 @@ const LabelTable = ({ channelId, annotations, samples, sessionStatus, loading = 
             setEditFields(prev => ({ ...prev, labelName: name }))
         }
         setActiveDropdown(null)
+        setDropdownShowAll(false)
         setHighlightedIndex(-1)
     }
 
@@ -468,14 +476,25 @@ const LabelTable = ({ channelId, annotations, samples, sessionStatus, loading = 
             const trimmedLabel = (editFields.labelName || '').trim()
             if (trimmedLabel !== (row.labelName || row.label?.name || '')) fields.labelName = trimmedLabel
             if ((editFields.note || '') !== (row.note || '')) fields.note = editFields.note || ''
-            if (editFields.startTimeMs !== '' && editFields.startTimeMs !== row.startTimeMs) fields.startTimeMs = editFields.startTimeMs
-            if (editFields.endTimeMs !== '' && editFields.endTimeMs !== row.endTimeMs) fields.endTimeMs = editFields.endTimeMs
+            if (editFields.startTimeMs !== '') {
+                const parsedStart = Number(editFields.startTimeMs)
+                if (Number.isFinite(parsedStart) && parsedStart !== Number(row.startTimeMs)) {
+                    fields.startTimeMs = parsedStart
+                }
+            }
+            if (editFields.endTimeMs !== '') {
+                const parsedEnd = Number(editFields.endTimeMs)
+                if (Number.isFinite(parsedEnd) && parsedEnd !== Number(row.endTimeMs)) {
+                    fields.endTimeMs = parsedEnd
+                }
+            }
             if (Object.keys(fields).length > 0) {
                 await handleCellUpdate(id, fields)
             } else {
                 setEditId(null)
                 setFocusedField(null)
                 setActiveDropdown(null)
+                setDropdownShowAll(false)
             }
         } else {
             startEditing(row, 'labelName')
@@ -484,7 +503,7 @@ const LabelTable = ({ channelId, annotations, samples, sessionStatus, loading = 
 
     const currentInputText = activeDropdown === 'NEW' ? newRow.labelName : editFields.labelName;
     const searchTxt = removeVietnameseTones((currentInputText || '').trim().toLowerCase());
-    const displayLabels = searchTxt
+    const displayLabels = (!dropdownShowAll && searchTxt)
         ? allLabels.filter(l => removeVietnameseTones((l.name || '').toLowerCase()).includes(searchTxt))
         : allLabels;
 
@@ -501,13 +520,15 @@ const LabelTable = ({ channelId, annotations, samples, sessionStatus, loading = 
             e.preventDefault();
             if (highlightedIndex >= 0 && highlightedIndex < displayLabels.length) {
                 selectLabelFromDropdown(displayLabels[highlightedIndex].name, id === 'NEW');
-            } else if (displayLabels.length === 1 && searchTxt.length > 0) {
+            } else if (!dropdownShowAll && displayLabels.length === 1 && searchTxt.length > 0) {
                 selectLabelFromDropdown(displayLabels[0].name, id === 'NEW');
             } else {
                 setActiveDropdown(null);
+                setDropdownShowAll(false);
             }
         } else if (e.key === 'Escape') {
             setActiveDropdown(null);
+            setDropdownShowAll(false);
         }
     }
 

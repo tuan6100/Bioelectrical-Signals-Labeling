@@ -4,13 +4,13 @@ import './RightPanel.css';
 import TopControl from "../control/TopControl.jsx";
 
 export default function RightPanel({
-                                       session,
-                                       annotations,
-                                       samples,
-                                       channelId,
-                                       currentChannel,
-                                       loading
-                                   }) {
+    session,
+    annotations,
+    samples,
+    channelId,
+    currentChannel,
+    loading
+}) {
     const hasPendingRevisions = Array.isArray(annotations) && annotations.some(a => a.needsRevision);
     // File name format: "<ID> - <time> - <muscle> - <state>.txt"; last two parts are muscle and state
     const nameParts = (session?.inputFileName || '').replace(/\.[^.]+$/, '').split(' - ');

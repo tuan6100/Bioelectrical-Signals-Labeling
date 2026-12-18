@@ -25,15 +25,17 @@ export function createAnnotation(channelId, startTime, endTime, labelName, label
             endTime,
             labelNote,
         )
-        checkTimeValidity(startTime, endTime, channelId, durationMs)
+        const parsedStart = Number(startTime)
+        const parsedEnd = Number(endTime)
+        checkTimeValidity(parsedStart, parsedEnd, channelId, durationMs)
         if (annotation.isOverlapping()) {
             if (!confirmOverlap()) {
                 throw new OverlapError('Operation cancelled by user.')
             }
         }
         const timeSeries = generateTimeSeries(subsampledKhz, durationMs)
-        const normalizedStart = findNearestTimePoint(startTime, timeSeries)
-        const normalizedEnd = findNearestTimePoint(endTime, timeSeries)
+        const normalizedStart = findNearestTimePoint(parsedStart, timeSeries)
+        const normalizedEnd = findNearestTimePoint(parsedEnd, timeSeries)
         annotation.startTimeMs = normalizedStart
         annotation.endTimeMs = normalizedEnd
         annotation = annotation.insert()
@@ -69,8 +71,8 @@ export function updateAnnotation(annotationId, updates) {
         if (updates.startTimeMs !== undefined || updates.endTimeMs !== undefined) {
             const wasOverlapping = annotation.isOverlappingWithOthers()
             const channelId = annotation.channelId
-            const newStart = updates.startTimeMs ?? annotation.startTimeMs
-            const newEnd = updates.endTimeMs ?? annotation.endTimeMs
+            const newStart = Number(updates.startTimeMs ?? annotation.startTimeMs)
+            const newEnd = Number(updates.endTimeMs ?? annotation.endTimeMs)
             const channel = Channel.findOneById(channelId, false)
             const subsampledKhz = channel.subsampledKhz
             const durationMs = channel.durationMs
