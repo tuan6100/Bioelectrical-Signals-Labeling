@@ -1,6 +1,6 @@
 {
   "database": {
-    "version": 123,
+    "version": 124,
     "migration": {
       "require": true
     }

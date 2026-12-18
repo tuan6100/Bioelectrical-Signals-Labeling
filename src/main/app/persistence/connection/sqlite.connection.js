@@ -61,11 +61,11 @@ const ddl = `
         session_id INTEGER NOT NULL,
         channel_number INTEGER NOT NULL,
         data_type TEXT,
-        raw_samples_uv TEXT NOT NULL,
+        raw_samples_uv BLOB NOT NULL,
         sampling_frequency_khz REAL,
         subsampled_khz REAL,
         duration_ms REAL,
-        double_checked INTEGER DEFAULT 0 CHECK (double_checked IN (0,1)), 
+        double_checked INTEGER DEFAULT NULL CHECK (double_checked IS NULL OR double_checked IN (0,1)), 
         FOREIGN KEY (session_id) REFERENCES sessions(session_id) ON DELETE CASCADE
     );
     CREATE INDEX IF NOT EXISTS channel_session_channel_number_idx ON channels(session_id, channel_number);

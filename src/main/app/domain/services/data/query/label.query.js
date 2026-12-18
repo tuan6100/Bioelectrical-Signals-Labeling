@@ -2,6 +2,7 @@ import Label from "../../../../persistence/dao/label.dao.js"
 import Annotation from "../../../../persistence/dao/annotation.dao.js"
 import Channel from "../../../../persistence/dao/channel.dao.js"
 import Session from "../../../../persistence/dao/session.dao.js";
+import { decodeSamplesFromStorage } from "../../../utils/samples-blob.util.js";
 
 export function getAllLabels() {
     return Label.findAll().filter(l => l.name.toLowerCase() !== 'pending')
@@ -19,15 +20,8 @@ function prepareChannelData(channel) {
     let samplesArray = []
     if (channel.rawSamplesUv) {
         try {
-            let parsedData = channel.rawSamplesUv
-            while (typeof parsedData === 'string') {
-                try {
-                    parsedData = JSON.parse(parsedData)
-                } catch (e) {
-                    break
-                }
-            }
-            samplesArray = Array.isArray(parsedData) ? parsedData : [parsedData]
+            const decoded = decodeSamplesFromStorage(channel.rawSamplesUv)
+            samplesArray = Array.isArray(decoded) ? decoded : Array.from(decoded)
         } catch (e) {
             console.error(`Error processing samples for channel ${channel.channelId}`, e)
         }

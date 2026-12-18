@@ -1,9 +1,12 @@
 import { expect } from 'chai';
 import sinon from 'sinon';
 import { createRequire } from 'node:module';
-import { writeFileSync, mkdirSync, rmSync } from 'node:fs';
+import { writeFileSync, mkdirSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import Database from 'better-sqlite3';
+import { migrate123to124 } from '../main/app/persistence/migrations/123-to-124.js';
+import { decodeSamplesFromStorage, encodeSamplesToFloat32Blob } from '../main/app/domain/utils/samples-blob.util.js';
 
 const require = createRequire(import.meta.url);
 const native = require('../../build/Release/biosignal_native.node');
@@ -494,12 +497,132 @@ LivePlay Data<480>=1,2,3,4,5,6
                     `File ${i}: SIMD samples must match original exactly`
                 ).to.deep.equal(Array.from(orig.channels[0].samples));
                 expect(
+                    Buffer.isBuffer(simdBatch.result.channels[0].samplesFloat32Buffer),
+                    `File ${i}: batch SIMD channel must emit samplesFloat32Buffer Buffer`
+                ).to.be.true;
+                expect(
+                    simdBatch.result.channels[0].samplesFloat32Buffer.equals(simdSingle.channels[0].samplesFloat32Buffer),
+                    `File ${i}: batch SIMD samplesFloat32Buffer must match single-threaded SIMD byte-for-byte`
+                ).to.be.true;
+                expect(
                     simdBatch.result.channels[0].rawSamplesJson,
-                    `File ${i}: batch SIMD rawSamplesJson must match single-threaded SIMD`
-                ).to.equal(simdSingle.channels[0].rawSamplesJson);
+                    `File ${i}: unnecessary rawSamplesJson should no longer be emitted`
+                ).to.be.undefined;
             }
         } finally {
             rmSync(tempDir, { recursive: true, force: true });
+        }
+    });
+
+    it('migrates SQLite v123 JSON TEXT channels to v124 Float32 BLOB without data loss and supports native buildSignalPoints', () => {
+        const tempDir = join(tmpdir(), `biosignal_mig124_${Date.now()}`);
+        const dbPath = join(tempDir, 'mig-test.db');
+        mkdirSync(tempDir, { recursive: true });
+
+        let db = null;
+        try {
+            db = new Database(dbPath);
+            db.pragma('foreign_keys = ON');
+            db.getVersion = () => parseInt(db.pragma('user_version', { simple: true }), 10);
+            db.setVersion = (v) => db.pragma(`user_version = ${v}`);
+            db.setVersion(123);
+
+            db.exec(`
+                CREATE TABLE patients (
+                    patient_id TEXT PRIMARY KEY NOT NULL,
+                    first_name TEXT,
+                    gender TEXT CHECK (gender IN ('M', 'F', 'U'))
+                );
+                CREATE TABLE sessions (
+                    session_id INTEGER PRIMARY KEY NOT NULL,
+                    patient_id TEXT NOT NULL,
+                    measurement_type TEXT DEFAULT 'UNKNOWN',
+                    start_time TEXT NOT NULL,
+                    end_time TEXT NOT NULL,
+                    status TEXT DEFAULT 'NEW',
+                    input_file_name TEXT,
+                    content_hash TEXT UNIQUE,
+                    updated_at TEXT,
+                    exported INTEGER DEFAULT 0,
+                    FOREIGN KEY (patient_id) REFERENCES patients(patient_id) ON DELETE CASCADE
+                );
+                CREATE TABLE channels (
+                    channel_id INTEGER PRIMARY KEY NOT NULL,
+                    session_id INTEGER NOT NULL,
+                    channel_number INTEGER NOT NULL,
+                    data_type TEXT,
+                    raw_samples_uv TEXT NOT NULL,
+                    sampling_frequency_khz REAL,
+                    subsampled_khz REAL,
+                    duration_ms REAL,
+                    double_checked INTEGER DEFAULT 0,
+                    FOREIGN KEY (session_id) REFERENCES sessions(session_id) ON DELETE CASCADE
+                );
+                CREATE TABLE labels (
+                    label_id INTEGER PRIMARY KEY NOT NULL,
+                    name TEXT NOT NULL UNIQUE
+                );
+                CREATE TABLE annotations (
+                    annotation_id INTEGER PRIMARY KEY NOT NULL,
+                    channel_id INTEGER NOT NULL,
+                    label_id INTEGER NOT NULL,
+                    start_time_ms REAL NOT NULL,
+                    end_time_ms REAL NOT NULL,
+                    note TEXT,
+                    needs_revision INTEGER DEFAULT 0,
+                    FOREIGN KEY (channel_id) REFERENCES channels(channel_id) ON DELETE CASCADE,
+                    FOREIGN KEY (label_id) REFERENCES labels(label_id)
+                );
+            `);
+
+            const sampleCount = 19200;
+            const originalSamples = Array.from({ length: sampleCount }, (_, i) => Number((((i % 400) - 200) * 0.305344).toFixed(6)));
+            db.prepare('INSERT INTO patients VALUES (?, ?, ?)').run('P1', 'Alice', 'F');
+            db.prepare('INSERT INTO sessions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').run(
+                1, 'P1', 'EMG', '08:00', '08:05', 'NEW', 'sample.txt', 'abcd1234', '2026-01-01', 0
+            );
+            db.prepare('INSERT INTO channels VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)').run(
+                10, 1, 1, 'Trace Data', JSON.stringify(originalSamples), 48.0, 19.2, 1000.0, 0
+            );
+            db.prepare('INSERT INTO labels VALUES (?, ?)').run(1, 'Normal');
+            db.prepare('INSERT INTO annotations VALUES (?, ?, ?, ?, ?, ?, ?)').run(
+                100, 10, 1, 10.5, 55.2, 'keep me', 0
+            );
+
+            db.exec('PRAGMA wal_checkpoint(TRUNCATE); VACUUM;');
+            const sizeBefore = statSync(dbPath).size;
+
+            migrate123to124(db);
+
+            const sizeAfter = statSync(dbPath).size;
+            expect(db.getVersion(), 'DB user_version should be updated to 124 after migration').to.equal(124);
+
+            const migratedCh = db.prepare('SELECT * FROM channels WHERE channel_id = 10').get();
+            expect(migratedCh, 'Channel row 10 must be preserved after migration').to.exist;
+            expect(Buffer.isBuffer(migratedCh.raw_samples_uv), 'Migrated raw_samples_uv must be a binary Buffer (BLOB)').to.be.true;
+            expect(migratedCh.raw_samples_uv.byteLength, 'Float32 BLOB byteLength must equal sampleCount * 4').to.equal(sampleCount * 4);
+            expect(sizeAfter, 'SQLite DB size should shrink after migrating JSON TEXT to Float32 BLOB + VACUUM').to.be.lessThan(sizeBefore);
+
+            const decoded = decodeSamplesFromStorage(migratedCh.raw_samples_uv);
+            expect(decoded.length, 'Decoded Float32 sample count must match original count').to.equal(sampleCount);
+            for (let i = 0; i < 100; i++) {
+                expect(decoded[i], `Sample ${i} must match within Float32 precision`).to.be.closeTo(originalSamples[i], 1e-4);
+            }
+
+            const preservedAnn = db.prepare('SELECT * FROM annotations WHERE annotation_id = 100').get();
+            expect(preservedAnn, 'Existing annotations referencing channel_id must remain intact').to.exist;
+            expect(preservedAnn.note, 'Annotation note must be unchanged').to.equal('keep me');
+
+            const points = native.buildSignalPoints(migratedCh.raw_samples_uv, 19200, 1000);
+            expect(points.length, 'native.buildSignalPoints must accept Float32 BLOB directly').to.equal(sampleCount);
+            expect(points[0].value, 'First signal point value must equal negated Float32 sample').to.be.closeTo(-originalSamples[0], 1e-4);
+
+            // Codec round-trip sanity check
+            const reencoded = encodeSamplesToFloat32Blob(decoded);
+            expect(reencoded.equals(migratedCh.raw_samples_uv), 'Re-encoding decoded Float32Array must produce identical bytes').to.be.true;
+        } finally {
+            if (db && db.open) db.close();
+            rmSync(tempDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
         }
     });
 });

@@ -1,4 +1,5 @@
 import Channel from "../../persistence/dao/channel.dao.js"
+import { encodeSamplesToFloat32Blob } from "./samples-blob.util.js"
 
 function toNumber(v) {
     if (v === null || v === undefined) return null
@@ -198,7 +199,7 @@ export function extractChannelsFromJson(jsonData, sessionId) {
                         sessionId,
                         channelNumber,
                         "Averaged Data",
-                        JSON.stringify(samples),
+                        encodeSamplesToFloat32Blob(samples),
                         samplingFrequency,
                         subsampled,
                         duration,
@@ -230,7 +231,7 @@ export function extractChannelsFromJson(jsonData, sessionId) {
                 sessionId,
                 parseInt(chNumStr),
                 'LongTrace Data',
-                JSON.stringify(combinedSamples),
+                encodeSamplesToFloat32Blob(combinedSamples),
                 first.samplingFrequencyKhz,
                 first.subsampledKhz,
                 totalDurationMs
@@ -256,7 +257,7 @@ export function extractChannelsFromJson(jsonData, sessionId) {
                 sessionId,
                 parseInt(chNumStr),
                 'Trace Data',
-                JSON.stringify(combinedSamples),
+                encodeSamplesToFloat32Blob(combinedSamples),
                 firstTrace.samplingFrequency,
                 firstTrace.subsampled,
                 totalDurationMs
