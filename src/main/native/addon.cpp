@@ -345,9 +345,8 @@ Napi::Value generateTimeSeries(const Napi::CallbackInfo& info) {
     double durationMs = info[1].As<Napi::Number>().DoubleValue();
     std::vector<double> ts = biosignal::SignalProcessing::generateTimeSeries(subsampledKhz, durationMs);
     Napi::Float64Array out = Napi::Float64Array::New(env, ts.size());
-    double* pOut = out.Data();
-    for (size_t i = 0; i < ts.size(); ++i) {
-        pOut[i] = ts[i];
+    if (!ts.empty()) {
+        std::memcpy(out.Data(), ts.data(), ts.size() * sizeof(double));
     }
     return out;
 }
@@ -358,71 +357,81 @@ Napi::Value buildSignalPoints(const Napi::CallbackInfo& info) {
         Napi::TypeError::New(env, "Expected rawSamples, freqHz, durationMs").ThrowAsJavaScriptException();
         return env.Null();
     }
-    std::vector<double> samples;
-    if (info[0].IsString()) {
-        std::string rawStr = info[0].As<Napi::String>().Utf8Value();
-        samples = biosignal::FastNumberParser::parseSamples(rawStr, 1.0);
-    } else if (info[0].IsTypedArray()) {
-        Napi::TypedArray typedArr = info[0].As<Napi::TypedArray>();
-        if (typedArr.TypedArrayType() == napi_float64_array) {
-            Napi::Float64Array f64 = typedArr.As<Napi::Float64Array>();
-            samples.assign(f64.Data(), f64.Data() + f64.ElementLength());
-        } else if (typedArr.TypedArrayType() == napi_float32_array) {
-            Napi::Float32Array f32 = typedArr.As<Napi::Float32Array>();
-            size_t len = f32.ElementLength();
-            const float* src = f32.Data();
-            samples.resize(len);
-            for (size_t i = 0; i < len; ++i) samples[i] = static_cast<double>(src[i]);
-        } else if (typedArr.TypedArrayType() == napi_uint8_array) {
-            // Node Buffer (from SQLite Float32 BLOB) is a Uint8Array in N-API
-            Napi::Uint8Array u8 = typedArr.As<Napi::Uint8Array>();
-            size_t count = u8.ByteLength() / sizeof(float);
-            samples.resize(count);
-            const uint8_t* rawBytes = u8.Data();
-            for (size_t i = 0; i < count; ++i) {
-                float fv = 0.0f;
-                std::memcpy(&fv, rawBytes + i * sizeof(float), sizeof(float));
-                samples[i] = static_cast<double>(fv);
-            }
-        } else {
-            Napi::Object obj = typedArr.As<Napi::Object>();
-            size_t len = typedArr.ElementLength();
-            samples.resize(len);
-            for (size_t i = 0; i < len; ++i) {
-                samples[i] = obj.Get(static_cast<uint32_t>(i)).As<Napi::Number>().DoubleValue();
-            }
-        }
-    } else if (info[0].IsArray()) {
-        Napi::Array arr = info[0].As<Napi::Array>();
-        samples.resize(arr.Length());
-        for (uint32_t i = 0; i < arr.Length(); ++i) {
-            samples[i] = arr.Get(i).As<Napi::Number>().DoubleValue();
-        }
-    }
 
     double freqHz = info[1].IsNumber() ? info[1].As<Napi::Number>().DoubleValue() : 0.0;
     double durationMs = info[2].IsNumber() ? info[2].As<Napi::Number>().DoubleValue() : 0.0;
-    auto points = biosignal::SignalProcessing::buildSignalPoints(samples, freqHz, durationMs);
-    std::string json;
-    json.reserve(points.size() * 32 + 2);
-    json.push_back('[');
-    char buf[32];
-    for (size_t i = 0; i < points.size(); ++i) {
-        if (i > 0) json.push_back(',');
-        json += "{\"time\":";
-        double tVal = std::isfinite(points[i].time) ? points[i].time : 0.0;
-        auto [p1, e1] = std::to_chars(buf, buf + sizeof(buf), tVal);
-        if (e1 == std::errc()) json.append(buf, p1 - buf); else json.push_back('0');
-        json += ",\"value\":";
-        double vVal = std::isfinite(points[i].value) ? points[i].value : 0.0;
-        auto [p2, e2] = std::to_chars(buf, buf + sizeof(buf), vVal);
-        if (e2 == std::errc()) json.append(buf, p2 - buf); else json.push_back('0');
-        json.push_back('}');
-    }
-    json.push_back(']');
 
-    Napi::Function jsonParse = env.Global().Get("JSON").As<Napi::Object>().Get("parse").As<Napi::Function>();
-    return jsonParse.Call({ Napi::String::New(env, json) });
+    size_t count = 0;
+    Napi::Float64Array times;
+    Napi::Float64Array values;
+
+    if (info[0].IsTypedArray()) {
+        Napi::TypedArray typedArr = info[0].As<Napi::TypedArray>();
+        if (typedArr.TypedArrayType() == napi_float64_array) {
+            Napi::Float64Array f64 = typedArr.As<Napi::Float64Array>();
+            count = f64.ElementLength();
+            times = Napi::Float64Array::New(env, count);
+            values = Napi::Float64Array::New(env, count);
+            biosignal::SignalProcessing::buildSignalSeries(
+                f64.Data(), count, freqHz, durationMs, times.Data(), values.Data());
+        } else if (typedArr.TypedArrayType() == napi_float32_array) {
+            Napi::Float32Array f32 = typedArr.As<Napi::Float32Array>();
+            count = f32.ElementLength();
+            times = Napi::Float64Array::New(env, count);
+            values = Napi::Float64Array::New(env, count);
+            const double dtMs = biosignal::SignalProcessing::computeDtMs(count, freqHz, durationMs);
+            biosignal::simd::generateLinearRoundedSimd(times.Data(), count, 0.0, dtMs, 1000.0);
+            biosignal::simd::convertFloat32ToNegatedDoublesSimd(f32.Data(), values.Data(), count);
+        } else if (typedArr.TypedArrayType() == napi_uint8_array) {
+            // Node Buffer (from SQLite Float32 BLOB) is a Uint8Array in N-API
+            Napi::Uint8Array u8 = typedArr.As<Napi::Uint8Array>();
+            count = u8.ByteLength() / sizeof(float);
+            times = Napi::Float64Array::New(env, count);
+            values = Napi::Float64Array::New(env, count);
+            const double dtMs = biosignal::SignalProcessing::computeDtMs(count, freqHz, durationMs);
+            biosignal::simd::generateLinearRoundedSimd(times.Data(), count, 0.0, dtMs, 1000.0);
+            biosignal::simd::convertFloat32BytesToNegatedDoublesSimd(u8.Data(), values.Data(), count);
+        } else {
+            Napi::Object obj = typedArr.As<Napi::Object>();
+            count = typedArr.ElementLength();
+            times = Napi::Float64Array::New(env, count);
+            values = Napi::Float64Array::New(env, count);
+            double* valDst = values.Data();
+            for (size_t i = 0; i < count; ++i) {
+                valDst[i] = obj.Get(static_cast<uint32_t>(i)).As<Napi::Number>().DoubleValue();
+            }
+            biosignal::SignalProcessing::buildSignalSeries(
+                valDst, count, freqHz, durationMs, times.Data(), valDst);
+        }
+    } else if (info[0].IsString()) {
+        std::string rawStr = info[0].As<Napi::String>().Utf8Value();
+        std::vector<double> parsed = biosignal::simd::parseSamplesSimd(rawStr, 1.0);
+        count = parsed.size();
+        times = Napi::Float64Array::New(env, count);
+        values = Napi::Float64Array::New(env, count);
+        biosignal::SignalProcessing::buildSignalSeries(
+            parsed.data(), count, freqHz, durationMs, times.Data(), values.Data());
+    } else if (info[0].IsArray()) {
+        Napi::Array arr = info[0].As<Napi::Array>();
+        count = arr.Length();
+        times = Napi::Float64Array::New(env, count);
+        values = Napi::Float64Array::New(env, count);
+        double* valDst = values.Data();
+        for (uint32_t i = 0; i < arr.Length(); ++i) {
+            valDst[i] = arr.Get(i).As<Napi::Number>().DoubleValue();
+        }
+        biosignal::SignalProcessing::buildSignalSeries(
+            valDst, count, freqHz, durationMs, times.Data(), valDst);
+    } else {
+        times = Napi::Float64Array::New(env, 0);
+        values = Napi::Float64Array::New(env, 0);
+    }
+
+    Napi::Object result = Napi::Object::New(env);
+    result.Set("times", times);
+    result.Set("values", values);
+    result.Set("length", Napi::Number::New(env, static_cast<double>(count)));
+    return result;
 }
 
 Napi::Value getSimdCapabilities(const Napi::CallbackInfo& info) {

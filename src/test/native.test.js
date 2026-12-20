@@ -248,11 +248,13 @@ Subsampled(kHz)=19.200000
         expect(trace.durationMs, 'Trace Data durationMs should equal 6 / 19.2 ms').to.be.closeTo(6 / 19.2, 1e-6);
 
         const points = native.buildSignalPoints(trace.samples, trace.subsampledKhz * 1000, trace.durationMs);
-        expect(points, 'buildSignalPoints should produce 6 time-value points').to.have.lengthOf(6);
-        expect(points[0].time, 't[0] should be 0 ms').to.equal(0);
-        expect(points[1].time, 't[1] should be round3(1000 / 19200) = 0.052 ms').to.equal(0.052);
-        expect(points[2].time, 't[2] should be round3(2 * 1000 / 19200) = 0.104 ms').to.equal(0.104);
-        expect(points[0].value, 'Signal chart value should negate V[0] for clinical polarity').to.be.closeTo(-1.832064, 1e-6);
+        expect(points.times, 'buildSignalPoints should return a Float64Array of times').to.be.instanceOf(Float64Array);
+        expect(points.values, 'buildSignalPoints should return a Float64Array of values').to.be.instanceOf(Float64Array);
+        expect(points.length, 'buildSignalPoints should produce 6 time-value points').to.equal(6);
+        expect(points.times[0], 't[0] should be 0 ms').to.equal(0);
+        expect(points.times[1], 't[1] should be round3(1000 / 19200) = 0.052 ms').to.equal(0.052);
+        expect(points.times[2], 't[2] should be round3(2 * 1000 / 19200) = 0.104 ms').to.equal(0.104);
+        expect(points.values[0], 'Signal chart value should negate V[0] for clinical polarity').to.be.closeTo(-1.832064, 1e-6);
     });
 
     it('parses comma-decimal (mV)<N> samples without doubling sample count', () => {
@@ -614,8 +616,10 @@ LivePlay Data<480>=1,2,3,4,5,6
             expect(preservedAnn.note, 'Annotation note must be unchanged').to.equal('keep me');
 
             const points = native.buildSignalPoints(migratedCh.raw_samples_uv, 19200, 1000);
+            expect(points.times, 'native.buildSignalPoints must return Float64Array times for Float32 BLOB').to.be.instanceOf(Float64Array);
+            expect(points.values, 'native.buildSignalPoints must return Float64Array values for Float32 BLOB').to.be.instanceOf(Float64Array);
             expect(points.length, 'native.buildSignalPoints must accept Float32 BLOB directly').to.equal(sampleCount);
-            expect(points[0].value, 'First signal point value must equal negated Float32 sample').to.be.closeTo(-originalSamples[0], 1e-4);
+            expect(points.values[0], 'First signal point value must equal negated Float32 sample').to.be.closeTo(-originalSamples[0], 1e-4);
 
             // Codec round-trip sanity check
             const reencoded = encodeSamplesToFloat32Blob(decoded);
@@ -623,6 +627,89 @@ LivePlay Data<480>=1,2,3,4,5,6
         } finally {
             if (db && db.open) db.close();
             rmSync(tempDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+        }
+    });
+
+    it('SIMD buildSignalPoints and generateTimeSeries match scalar reference across all tail lengths and input types', () => {
+        const round3Ref = (v) => {
+            const r = Math.round(v * 1000) / 1000;
+            return r === 0 ? 0 : r;
+        };
+
+        const lengths = [1, 2, 3, 4, 5, 7, 15, 1920];
+        const freqHz = 19200;
+        const dtMs = 1000.0 / freqHz;
+
+        for (const len of lengths) {
+            const f64 = new Float64Array(len);
+            const f32 = new Float32Array(len);
+            for (let i = 0; i < len; i++) {
+                const v = ((i % 25) - 12) * 1.375;
+                f64[i] = v;
+                f32[i] = v;
+            }
+            const f32Buf = Buffer.from(f32.buffer, f32.byteOffset, f32.byteLength);
+
+            const ptsF64 = native.buildSignalPoints(f64, freqHz, 0);
+            const ptsF32 = native.buildSignalPoints(f32, freqHz, 0);
+            const ptsBuf = native.buildSignalPoints(f32Buf, freqHz, 0);
+
+            expect(ptsF64.times, `Float64Array length=${len}: times must be a Float64Array`).to.be.instanceOf(Float64Array);
+            expect(ptsF64.values, `Float64Array length=${len}: values must be a Float64Array`).to.be.instanceOf(Float64Array);
+            expect(ptsF64.length, `Float64Array length=${len}: buildSignalPoints output length must match input`).to.equal(len);
+            expect(ptsF32.length, `Float32Array length=${len}: buildSignalPoints output length must match input`).to.equal(len);
+            expect(ptsBuf.length, `Float32 Buffer length=${len}: buildSignalPoints output length must match input`).to.equal(len);
+
+            for (let i = 0; i < len; i++) {
+                const expectedTime = round3Ref(i * dtMs);
+                const expectedVal64 = -f64[i];
+                const expectedVal32 = -f32[i];
+
+                expect(ptsF64.times[i], `Float64Array length=${len} index=${i}: time must equal round3(i * dtMs)`).to.equal(expectedTime);
+                expect(ptsF64.values[i], `Float64Array length=${len} index=${i}: value must equal -sample`).to.be.closeTo(expectedVal64, 1e-12);
+                expect(ptsF32.times[i], `Float32Array length=${len} index=${i}: time must equal round3(i * dtMs)`).to.equal(expectedTime);
+                expect(ptsF32.values[i], `Float32Array length=${len} index=${i}: value must equal -float32Sample`).to.be.closeTo(expectedVal32, 1e-6);
+                expect(ptsBuf.times[i], `Float32 Buffer length=${len} index=${i}: time must equal round3(i * dtMs)`).to.equal(expectedTime);
+                expect(ptsBuf.values[i], `Float32 Buffer length=${len} index=${i}: value must equal -float32Sample`).to.be.closeTo(expectedVal32, 1e-6);
+            }
+        }
+
+        // Unaligned byte offset Buffer test (offset by 1 byte inside a padded buffer)
+        const padded = Buffer.alloc(1 + 7 * 4);
+        const rawF32 = new Float32Array([1.25, -2.5, 0.0, 4.75, -8.125, 16.5, -32.25]);
+        Buffer.from(rawF32.buffer).copy(padded, 1);
+        const unalignedBuf = padded.subarray(1);
+        const unalignedPts = native.buildSignalPoints(unalignedBuf, 1000, 0);
+        expect(unalignedPts.length, 'Unaligned Float32 Buffer must produce 7 signal points').to.equal(7);
+        for (let i = 0; i < rawF32.length; i++) {
+            expect(unalignedPts.times[i], `Unaligned Buffer index=${i}: time must equal ${i} ms`).to.equal(i);
+            expect(unalignedPts.values[i], `Unaligned Buffer index=${i}: value must equal -rawF32[${i}]`).to.be.closeTo(-rawF32[i], 1e-6);
+        }
+
+        // durationMs fallback when freqHz == 0
+        const fallbackPts = native.buildSignalPoints(new Float64Array([10, 20, 30, 40, 50]), 0, 10.0);
+        expect(fallbackPts.length, 'durationMs fallback must produce 5 points').to.equal(5);
+        expect(Array.from(fallbackPts.times), 'durationMs fallback times should step by 2 ms').to.deep.equal([0, 2, 4, 6, 8]);
+        expect(Array.from(fallbackPts.values), 'durationMs fallback values should be negated').to.deep.equal([-10, -20, -30, -40, -50]);
+
+        // Legacy JSON string input
+        const jsonPts = native.buildSignalPoints('[1.5, -2.5, 3.5]', 1000, 0);
+        expect(jsonPts.length, 'JSON string input must produce 3 points').to.equal(3);
+        expect(Array.from(jsonPts.times), 'JSON string input times should be [0, 1, 2]').to.deep.equal([0, 1, 2]);
+        expect(Array.from(jsonPts.values), 'JSON string input values should be negated').to.deep.equal([-1.5, 2.5, -3.5]);
+
+        // generateTimeSeries SIMD parity
+        const tsZero = native.generateTimeSeries(19.2, 0.0);
+        expect(Array.from(tsZero), 'generateTimeSeries(19.2, 0) must return [0]').to.deep.equal([0]);
+
+        const ts100 = native.generateTimeSeries(19.2, 100.0);
+        const intervalMs = 1000.0 / (19.2 * 1000.0);
+        expect(ts100.length, 'generateTimeSeries(19.2, 100.0) must contain 1921 points (0..100ms inclusive)').to.equal(1921);
+        expect(ts100[0], 'generateTimeSeries first point must be 0').to.equal(0);
+        expect(ts100[1], 'generateTimeSeries second point must be 0.052').to.equal(0.052);
+        expect(ts100[ts100.length - 1], 'generateTimeSeries last point must be 100').to.equal(100);
+        for (let i = 0; i < ts100.length; i++) {
+            expect(ts100[i], `generateTimeSeries index=${i} must equal round3(i * intervalMs)`).to.equal(round3Ref(i * intervalMs));
         }
     });
 });
