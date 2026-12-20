@@ -17,5 +17,15 @@ describe('signalScale', () => {
         expect(peakToPeak(samples, 1.5, 2.5), 'Peak-to-peak for a single sample in [1.5, 2.5] should be 0').to.equal(0);
         expect(peakToPeak(samples, 10, 20), 'Peak-to-peak for an out-of-range window [10, 20] should return null').to.equal(null);
         expect(peakToPeak([], 0, 1), 'Peak-to-peak for an empty sample array should return null').to.equal(null);
+
+        const flatSamples = {
+            times: new Float64Array([0, 1, 2, 3, 4, 5]),
+            values: new Float64Array([100, -50, 300, -200, 10, 999]),
+            length: 6
+        };
+        expect(peakToPeak(flatSamples, 1, 3), 'Flat Float64Array peak-to-peak in [1, 3] should be 500').to.equal(500);
+        expect(peakToPeak(flatSamples, 1.5, 2.5), 'Flat Float64Array peak-to-peak for a single sample in [1.5, 2.5] should be 0').to.equal(0);
+        expect(peakToPeak(flatSamples, 10, 20), 'Flat Float64Array peak-to-peak for an out-of-range window should return null').to.equal(null);
+        expect(peakToPeak({ times: new Float64Array(0), values: new Float64Array(0), length: 0 }, 0, 1), 'Empty flat Float64Array should return null').to.equal(null);
     });
 });

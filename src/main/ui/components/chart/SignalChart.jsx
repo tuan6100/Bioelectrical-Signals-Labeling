@@ -228,11 +228,32 @@ export default function SignalChart({
 
     useEffect(() => { fetchGetAllLabels().then(ls => { setAllLabelOptions(buildLabelOptions(ls)); }); }, [buildLabelOptions]);
 
+    const signalSeries = useMemo(() => {
+        if (samples && samples.times && samples.values) {
+            return {
+                times: samples.times,
+                values: samples.values,
+                length: samples.length ?? Math.min(samples.times.length, samples.values.length)
+            };
+        }
+        if (Array.isArray(samples) && samples.length > 0) {
+            const len = samples.length;
+            const times = new Float64Array(len);
+            const values = new Float64Array(len);
+            for (let i = 0; i < len; i++) {
+                times[i] = samples[i].time;
+                values[i] = samples[i].value;
+            }
+            return { times, values, length: len };
+        }
+        return { times: new Float64Array(0), values: new Float64Array(0), length: 0 };
+    }, [samples]);
+
     const effectiveDurationMs = useMemo(() => {
         if (durationMs != null) return durationMs;
-        if (!samples || samples.length === 0) return 1000;
-        return samples[samples.length - 1].time;
-    }, [durationMs, samples]);
+        if (signalSeries.length === 0) return 1000;
+        return signalSeries.times[signalSeries.length - 1];
+    }, [durationMs, signalSeries]);
 
     useEffect(() => {
         latestEffectiveDurationMsRef.current = effectiveDurationMs;
@@ -247,11 +268,10 @@ export default function SignalChart({
 
     const dataRange = useMemo(() => {
         let maxAbsValue = 0;
-        if (samples && samples.length > 0) {
-            for (let i = 0; i < samples.length; i++) {
-                const v = Math.abs(samples[i].value || 0);
-                if (v > maxAbsValue) maxAbsValue = v;
-            }
+        const { values, length } = signalSeries;
+        for (let i = 0; i < length; i++) {
+            const v = Math.abs(values[i] || 0);
+            if (v > maxAbsValue) maxAbsValue = v;
         }
         if (maxAbsValue === 0) maxAbsValue = 100;
         const halfDivs = DIVS / 2;
@@ -261,7 +281,7 @@ export default function SignalChart({
             max: perDiv * halfDivs,
             perDiv
         };
-    }, [samples, manualUvPerDiv]);
+    }, [signalSeries, manualUvPerDiv]);
 
     const handleZoomYIn = useCallback(() => {
         const next = stepLevel(UV_PER_DIV, dataRange.perDiv, -1);
@@ -479,18 +499,20 @@ export default function SignalChart({
     }, [labels, renderViewport, chartWidth]);
 
     const findNearestSample = useCallback((targetTime) => {
-        if (!samples || samples.length === 0) return null;
-        let lo = 0; let hi = samples.length - 1;
+        const { times, values, length } = signalSeries;
+        if (length === 0) return null;
+        let lo = 0; let hi = length - 1;
         while (lo < hi) {
-            const mid = Math.floor((lo + hi) / 2);
-            if (samples[mid].time === targetTime) { lo = hi = mid; break; }
-            if (samples[mid].time < targetTime) { lo = mid + 1; } else { hi = mid; }
+            const mid = (lo + hi) >>> 1;
+            const mt = times[mid];
+            if (mt === targetTime) { lo = hi = mid; break; }
+            if (mt < targetTime) { lo = mid + 1; } else { hi = mid; }
         }
         let idx = lo; const prevIdx = Math.max(0, idx - 1);
-        const distCurr = Math.abs(samples[idx].time - targetTime); const distPrev = Math.abs(samples[prevIdx].time - targetTime);
+        const distCurr = Math.abs(times[idx] - targetTime); const distPrev = Math.abs(times[prevIdx] - targetTime);
         if (distPrev < distCurr) idx = prevIdx;
-        return samples[idx];
-    }, [samples]);
+        return { time: times[idx], value: values[idx] };
+    }, [signalSeries]);
 
     useEffect(() => {
         const canvas = canvasRef.current;
@@ -565,7 +587,7 @@ export default function SignalChart({
             ctx.stroke();
         }
 
-        drawWaveform(ctx, samples);
+        drawWaveform(ctx, signalSeries);
         if (playheadMs != null) {
             const px = timeToX(playheadMs);
             ctx.strokeStyle = '#d00';
@@ -684,15 +706,16 @@ export default function SignalChart({
         ctx.restore();
 
     }, [
-        dimensions, samples, renderViewport, dataRange, labelsToRender, dragState,
+        dimensions, signalSeries, renderViewport, dataRange, labelsToRender, dragState,
         timeToX, valueToY, chartWidth, chartHeight, samplingRateHz,
         hoveredLabelId, findLabelAtTime, getColorScheme, hoverSample,
         MARGIN.left, MARGIN.top, durationMs, effectiveDurationMs,
         verticalOffset, playheadMs
     ]);
 
-    const drawWaveform = (ctx, samples) => {
-        if (!samples || samples.length === 0) return;
+    const drawWaveform = (ctx, series) => {
+        if (!series || series.length === 0) return;
+        const { times, values, length } = series;
         let prevX = null;
         let prevY = null;
         let currentColor = null;
@@ -706,13 +729,22 @@ export default function SignalChart({
         const vStart = renderViewport.startMs;
         const vEnd = renderViewport.endMs;
 
-        for (let i = 0; i < samples.length; i++) {
-            const s = samples[i];
-            if (s.time < vStart || s.time > vEnd) continue;
+        // Binary search first index with times[i] >= vStart (O(log N) viewport slicing)
+        let lo = 0;
+        let hi = length;
+        while (lo < hi) {
+            const mid = (lo + hi) >>> 1;
+            if (times[mid] < vStart) lo = mid + 1;
+            else hi = mid;
+        }
 
-            const x = timeToX(s.time);
-            const y = valueToY(s.value);
-            const overlappingLabels = labelsToRender.filter(l => s.time >= l.startTimeMs && s.time <= l.endTimeMs);
+        for (let i = lo; i < length; i++) {
+            const t = times[i];
+            if (t > vEnd) break;
+
+            const x = timeToX(t);
+            const y = valueToY(values[i]);
+            const overlappingLabels = labelsToRender.filter(l => t >= l.startTimeMs && t <= l.endTimeMs);
             let nextColor = '#000';
             let nextWidth = 1.25;
             if (overlappingLabels.length > 1) {
@@ -1256,7 +1288,7 @@ export default function SignalChart({
 
     // Continuous playback starting from `fromMs`; the view flips page by page when the playhead crosses the right edge.
     const startPlaybackAt = useCallback((fromMs) => {
-        if (!samples || samples.length === 0) return;
+        if (signalSeries.length === 0) return;
         if (playRafRef.current != null) {
             cancelAnimationFrame(playRafRef.current);
             playRafRef.current = null;
@@ -1267,10 +1299,10 @@ export default function SignalChart({
         }
         isUserSeekingRef.current = false;
 
-        const firstMs = samples[0].time;
-        const lastMs = samples[samples.length - 1].time;
+        const firstMs = signalSeries.times[0];
+        const lastMs = signalSeries.times[signalSeries.length - 1];
         const clampedStartMs = Math.max(firstMs, Math.min(fromMs, lastMs));
-        const played = playSignalFrom(samples, samplingRateHz, clampedStartMs, playbackSpeedRef.current);
+        const played = playSignalFrom(signalSeries, samplingRateHz, clampedStartMs, playbackSpeedRef.current);
         if (!played) {
             stopPlayback();
             return;
@@ -1309,7 +1341,7 @@ export default function SignalChart({
             playRafRef.current = requestAnimationFrame(tick);
         };
         playRafRef.current = requestAnimationFrame(tick);
-    }, [samples, samplingRateHz, effectiveDurationMs, onViewportChange, stopPlayback]);
+    }, [signalSeries, samplingRateHz, effectiveDurationMs, onViewportChange, stopPlayback]);
 
     useEffect(() => {
         startPlaybackAtRef.current = startPlaybackAt;
@@ -1320,15 +1352,28 @@ export default function SignalChart({
     }, [startPlaybackAt, renderViewport.startMs]);
 
     const handlePlayLabelAudio = useCallback((label) => {
-        if (!label || !samples || samples.length === 0) return;
+        if (!label || signalSeries.length === 0) return;
         stopPlayback();
-        const chunk = samples.filter(s => s.time >= label.startTimeMs && s.time <= label.endTimeMs);
-        if (chunk.length > 0) {
+        const { times, values, length } = signalSeries;
+        let lo = 0, hi = length;
+        while (lo < hi) {
+            const mid = (lo + hi) >>> 1;
+            if (times[mid] < label.startTimeMs) lo = mid + 1;
+            else hi = mid;
+        }
+        let end = lo;
+        while (end < length && times[end] <= label.endTimeMs) end++;
+        if (end > lo) {
+            const chunk = {
+                times: times.subarray(lo, end),
+                values: values.subarray(lo, end),
+                length: end - lo
+            };
             makeSound(chunk, samplingRateHz, playbackSpeedRef.current);
         } else {
             console.warn("No signal data found for this label.");
         }
-    }, [samples, samplingRateHz, stopPlayback]);
+    }, [signalSeries, samplingRateHz, stopPlayback]);
 
     return (
         <div

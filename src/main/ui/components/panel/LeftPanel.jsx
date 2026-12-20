@@ -64,7 +64,7 @@ export default function LeftPanel({
                     </div>
                 ) : (
                     <SignalChart
-                        samples={defaultSignal.samples || []}
+                        samples={defaultSignal.samples}
                         existingLabels={propLabels}
                         samplingRateHz={defaultSignal.samplingRateHz}
                         durationMs={defaultSignal.durationMs}
