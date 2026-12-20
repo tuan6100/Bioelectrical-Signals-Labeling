@@ -1,4 +1,4 @@
-import { configureStore } from '@reduxjs/toolkit';
+import { configureStore, isImmutableDefault, isPlain } from '@reduxjs/toolkit';
 import sessionsReducer from './slices/sessionsSlice.js';
 import workspaceReducer from './slices/workspaceSlice.js';
 import annotationsReducer from './slices/annotationsSlice.js';
@@ -14,6 +14,12 @@ export const store = configureStore({
         [biosignalApi.reducerPath]: biosignalApi.reducer
     },
     middleware: (getDefaultMiddleware) =>
-        getDefaultMiddleware().concat(biosignalApi.middleware)
+        getDefaultMiddleware({
+            serializableCheck: {
+                isSerializable: (value) => ArrayBuffer.isView(value) || isPlain(value)
+            },
+            immutableCheck: {
+                isImmutable: (value) => ArrayBuffer.isView(value) || isImmutableDefault(value)
+            }
+        }).concat(biosignalApi.middleware)
 });
-
