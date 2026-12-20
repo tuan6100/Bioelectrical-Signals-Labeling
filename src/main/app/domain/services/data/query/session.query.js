@@ -36,7 +36,7 @@ export function getChannelSignal(channelId) {
     let freqHz = (freqKHz ?? 0) * 1000
     let durationMs = first.duration_ms > 0 ? first.duration_ms : null
 
-    let timeSeries = []
+    let timeSeries = null
     if (isNativeAvailable && (Buffer.isBuffer(raw) || typeof raw === 'string')) {
         try {
             const start = performance.now()
@@ -48,7 +48,7 @@ export function getChannelSignal(channelId) {
         }
     }
 
-    if (timeSeries.length === 0 && raw) {
+    if ((!timeSeries || timeSeries.length === 0) && raw) {
         const start = performance.now()
         let samplesArr = []
         try {
@@ -66,21 +66,26 @@ export function getChannelSignal(channelId) {
         }
 
         const dtMs = freqHz ? 1000 / freqHz : (durationMs && samplesArr.length ? durationMs / samplesArr.length : 1)
-        timeSeries = new Array(samplesArr.length)
-        for (let index = 0; index < samplesArr.length; index++) {
-            timeSeries[index] = {
-                time: +(index * dtMs).toFixed(3),
-                value: -samplesArr[index]
-            }
+        const len = samplesArr.length
+        const times = new Float64Array(len)
+        const values = new Float64Array(len)
+        for (let index = 0; index < len; index++) {
+            times[index] = Math.round(index * dtMs * 1000) / 1000
+            values[index] = -samplesArr[index]
         }
+        timeSeries = { times, values, length: len }
         const end = performance.now();
         console.debug(`Time taken to execute NodeJS timeSeries calculation is ${end - start}ms.`)
     }
-    if ((!freqHz || freqHz <= 0) && durationMs && timeSeries.length > 1) {
-        freqHz = 1000 / (durationMs / timeSeries.length)
+    if (!timeSeries) {
+        timeSeries = { times: new Float64Array(0), values: new Float64Array(0), length: 0 }
     }
-    if (!durationMs && freqHz && timeSeries.length > 0) {
-        durationMs = (timeSeries.length / freqHz) * 1000
+    const sampleCount = timeSeries.length
+    if ((!freqHz || freqHz <= 0) && durationMs && sampleCount > 1) {
+        freqHz = 1000 / (durationMs / sampleCount)
+    }
+    if (!durationMs && freqHz && sampleCount > 0) {
+        durationMs = (sampleCount / freqHz) * 1000
     }
     const seen = new Set()
     let annotations = rows.reduce((acc, r) => {

@@ -20,11 +20,28 @@ function getOrCreateAudioContext() {
     return audioCtx
 }
 
+function isFlatSeries(samples) {
+    return Boolean(samples && samples.times && samples.values)
+}
+
+function getSeriesLength(samples) {
+    if (!samples) return 0
+    if (isFlatSeries(samples)) {
+        return samples.length ?? Math.min(samples.times.length, samples.values.length)
+    }
+    return Array.isArray(samples) ? samples.length : 0
+}
+
 function buildAudioBuffer(ctx, samplesChunk, samplingRateHz) {
-    const chunkLen = samplesChunk.length
+    const chunkLen = getSeriesLength(samplesChunk)
     if (chunkLen < 2) return null
-    const startTimeMs = samplesChunk[0].time
-    const endTimeMs = samplesChunk[chunkLen - 1].time
+
+    const flat = isFlatSeries(samplesChunk)
+    const times = flat ? samplesChunk.times : null
+    const values = flat ? samplesChunk.values : null
+
+    const startTimeMs = flat ? times[0] : samplesChunk[0].time
+    const endTimeMs = flat ? times[chunkLen - 1] : samplesChunk[chunkLen - 1].time
     const realDurationSec = (endTimeMs - startTimeMs) / 1000
     if (realDurationSec <= 0) return null
 
@@ -38,23 +55,43 @@ function buildAudioBuffer(ctx, samplesChunk, samplingRateHz) {
     const audioBuffer = ctx.createBuffer(1, requiredFrames, safeSampleRate)
     const channelData = audioBuffer.getChannelData(0)
     let maxVal = 0
-    for (let i = 0; i < chunkLen; i++) {
-        const absVal = Math.abs(samplesChunk[i].value)
-        if (absVal > maxVal) maxVal = absVal
+    if (flat) {
+        for (let i = 0; i < chunkLen; i++) {
+            const absVal = Math.abs(values[i])
+            if (absVal > maxVal) maxVal = absVal
+        }
+    } else {
+        for (let i = 0; i < chunkLen; i++) {
+            const absVal = Math.abs(samplesChunk[i].value)
+            if (absVal > maxVal) maxVal = absVal
+        }
     }
     if (maxVal < 10) maxVal = 10
 
-    for (let i = 0; i < requiredFrames; i++) {
-        const progress = i / (requiredFrames - 1)
-        const originalIndexFloat = progress * (chunkLen - 1)
-        const idx1 = Math.floor(originalIndexFloat)
-        const idx2 = Math.ceil(originalIndexFloat)
-        const fraction = originalIndexFloat - idx1
-        const val1 = samplesChunk[idx1].value
-        const val2 = samplesChunk[idx2].value
-        const interpolatedValue = val1 + (val2 - val1) * fraction
-        const valNormalized = (interpolatedValue / maxVal) * 1.5
-        channelData[i] = Math.max(-1, Math.min(1, valNormalized))
+    const invScale = 1.5 / maxVal
+    const ratio = (chunkLen - 1) / (requiredFrames - 1)
+    if (flat) {
+        for (let i = 0; i < requiredFrames; i++) {
+            const originalIndexFloat = i * ratio
+            const idx1 = Math.floor(originalIndexFloat)
+            const idx2 = Math.min(chunkLen - 1, idx1 + 1)
+            const fraction = originalIndexFloat - idx1
+            const val1 = values[idx1]
+            const interpolatedValue = val1 + (values[idx2] - val1) * fraction
+            const valNormalized = interpolatedValue * invScale
+            channelData[i] = valNormalized > 1 ? 1 : (valNormalized < -1 ? -1 : valNormalized)
+        }
+    } else {
+        for (let i = 0; i < requiredFrames; i++) {
+            const originalIndexFloat = i * ratio
+            const idx1 = Math.floor(originalIndexFloat)
+            const idx2 = Math.min(chunkLen - 1, idx1 + 1)
+            const fraction = originalIndexFloat - idx1
+            const val1 = samplesChunk[idx1].value
+            const interpolatedValue = val1 + (samplesChunk[idx2].value - val1) * fraction
+            const valNormalized = interpolatedValue * invScale
+            channelData[i] = valNormalized > 1 ? 1 : (valNormalized < -1 ? -1 : valNormalized)
+        }
     }
 
     return { buffer: audioBuffer, startTimeMs, endTimeMs, sampleRate: safeSampleRate }
@@ -105,7 +142,7 @@ export function stopSound() {
 
 /**
  * Plays the full signal starting from `fromMs`, caching the AudioBuffer for instant seeking.
- * @param {Array<{time: number, value: number}>} samples
+ * @param {{times: Float64Array, values: Float64Array, length?: number}|Array<{time: number, value: number}>} samples
  * @param {number} samplingRateHz
  * @param {number} fromMs
  * @param {number} [playbackRate=DEFAULT_PLAYBACK_SPEED]
@@ -113,20 +150,21 @@ export function stopSound() {
  */
 export function playSignalFrom(samples, samplingRateHz, fromMs, playbackRate = DEFAULT_PLAYBACK_SPEED) {
     const ctx = getOrCreateAudioContext()
-    if (!ctx || !samples || samples.length < 2) return
+    if (!ctx || getSeriesLength(samples) < 2) return
 
     const safeSampleRate = Number.isFinite(samplingRateHz) && samplingRateHz >= 3000
         ? Math.min(samplingRateHz, 768000)
         : (ctx.sampleRate || 44100)
 
+    const cacheKey = isFlatSeries(samples) ? samples.values : samples
     if (
         !cachedSignalAudio ||
-        cachedSignalAudio.samples !== samples ||
+        cachedSignalAudio.cacheKey !== cacheKey ||
         cachedSignalAudio.sampleRate !== safeSampleRate
     ) {
         const built = buildAudioBuffer(ctx, samples, safeSampleRate)
         if (!built) return
-        cachedSignalAudio = { samples, ...built }
+        cachedSignalAudio = { cacheKey, ...built }
     }
 
     const offsetSec = Math.max(0, (fromMs - cachedSignalAudio.startTimeMs) / 1000)
@@ -135,14 +173,14 @@ export function playSignalFrom(samples, samplingRateHz, fromMs, playbackRate = D
 
 /**
  * Plays the chunk once at the requested playback speed.
- * @param {Array<{time: number, value: number}>} samplesChunk
+ * @param {{times: Float64Array, values: Float64Array, length?: number}|Array<{time: number, value: number}>} samplesChunk
  * @param {number} samplingRateHz
  * @param {number} [playbackRate=DEFAULT_PLAYBACK_SPEED]
  * @returns { ctx, source, playbackRate } so callers can follow playback time, or undefined.
  */
 export function makeSound(samplesChunk, samplingRateHz, playbackRate = DEFAULT_PLAYBACK_SPEED) {
     const ctx = getOrCreateAudioContext()
-    if (!ctx || !samplesChunk || samplesChunk.length < 2) return
+    if (!ctx || getSeriesLength(samplesChunk) < 2) return
     const built = buildAudioBuffer(ctx, samplesChunk, samplingRateHz)
     if (!built) return
     return startBufferSource(ctx, built.buffer, 0, playbackRate) ?? undefined

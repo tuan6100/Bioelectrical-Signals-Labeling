@@ -1,6 +1,8 @@
 #include "signal_processing.hpp"
+#include "simd_utils.hpp"
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 
 namespace biosignal {
 
@@ -37,16 +39,44 @@ std::vector<double> SignalProcessing::generateTimeSeries(double subsampledKhz, d
 
     double samplingRateHz = subsampledKhz * 1000.0;
     double intervalMs = 1000.0 / samplingRateHz;
+    if (!std::isfinite(intervalMs) || intervalMs <= 0.0) return timeSeries;
 
-    size_t estimatedCount = static_cast<size_t>(durationMs / intervalMs) + 2;
-    timeSeries.reserve(estimatedCount);
-
-    double currentTime = 0.0;
-    while (currentTime <= durationMs + 1e-9) {
-        timeSeries.push_back(round3(currentTime));
-        currentTime += intervalMs;
+    const double limit = durationMs + 1e-9;
+    size_t count = static_cast<size_t>(std::floor(limit / intervalMs)) + 1;
+    while (count > 0 && static_cast<double>(count - 1) * intervalMs > limit) {
+        --count;
     }
+    while (static_cast<double>(count) * intervalMs <= limit) {
+        ++count;
+    }
+
+    timeSeries.resize(count);
+    simd::generateLinearRoundedSimd(timeSeries.data(), count, 0.0, intervalMs, 1000.0);
     return timeSeries;
+}
+
+double SignalProcessing::computeDtMs(size_t sampleCount, double freqHz, double durationMs) noexcept {
+    if (freqHz > 0.0) {
+        return 1000.0 / freqHz;
+    }
+    if (durationMs > 0.0 && sampleCount > 0) {
+        return durationMs / static_cast<double>(sampleCount);
+    }
+    return 1.0;
+}
+
+void SignalProcessing::buildSignalSeries(const double* samples,
+                                         size_t count,
+                                         double freqHz,
+                                         double durationMs,
+                                         double* outTimes,
+                                         double* outValues) noexcept {
+    if (count == 0 || !outTimes || !outValues) return;
+    const double dtMs = computeDtMs(count, freqHz, durationMs);
+    simd::generateLinearRoundedSimd(outTimes, count, 0.0, dtMs, 1000.0);
+    if (samples) {
+        simd::negateDoublesSimd(samples, outValues, count);
+    }
 }
 
 std::vector<SignalPoint> SignalProcessing::buildSignalPoints(const std::vector<double>& samples,
@@ -55,18 +85,21 @@ std::vector<SignalPoint> SignalProcessing::buildSignalPoints(const std::vector<d
     std::vector<SignalPoint> points;
     if (samples.empty()) return points;
 
-    double dtMs = 1.0;
-    if (freqHz > 0.0) {
-        dtMs = 1000.0 / freqHz;
-    } else if (durationMs > 0.0 && samples.size() > 0) {
-        dtMs = durationMs / static_cast<double>(samples.size());
-    }
+    static_assert(sizeof(SignalPoint) == 2 * sizeof(double) &&
+                  offsetof(SignalPoint, time) == 0 &&
+                  offsetof(SignalPoint, value) == sizeof(double),
+                  "SignalPoint must be layout-compatible with two contiguous doubles");
+
+    const double dtMs = computeDtMs(samples.size(), freqHz, durationMs);
 
     points.resize(samples.size());
-    for (size_t i = 0; i < samples.size(); ++i) {
-        points[i].time = round3(static_cast<double>(i) * dtMs);
-        points[i].value = -samples[i]; 
-    }
+    simd::buildInterleavedLinearNegatedSimd(
+        samples.data(),
+        samples.size(),
+        0.0,
+        dtMs,
+        1000.0,
+        reinterpret_cast<double*>(points.data()));
     return points;
 }
 
